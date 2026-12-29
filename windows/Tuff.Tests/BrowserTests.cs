@@ -260,6 +260,18 @@ public class BrowserTests
     }
 
     [Fact]
+    public void ADeletedFoldersTabsCanBeReopened()
+    {
+        var a = Open("a"); var b = Open("b"); var c = Open("c");
+        var folder = _browser.AddFolder(tabs: [a, b]);
+        _browser.AddFolder(into: folder, tabs: [c]);
+        _browser.Delete(folder);
+        Assert.Empty(_browser.CurrentSpace.AllTabs);
+        Assert.Equal([a.Url, b.Url, c.Url], Enumerable.Range(0, 3).Select(_ => _browser.ReopenClosedTab()!.Url));
+        Assert.Null(_browser.ReopenClosedTab());
+    }
+
+    [Fact]
     public void WhatWasAskedForHappensOnceTheUserHasAgreed()
     {
         var a = Open("a"); var b = Open("b"); var c = Open("c");

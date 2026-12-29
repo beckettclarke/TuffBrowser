@@ -167,11 +167,7 @@ public sealed class Browser
             var space = SpaceOf(tab)!;
             var (list, index, folder) = space.Find(tab)!.Value;
             if (folder is not null) index = space.TabItems.FindIndex(i => i is Folder f && (f == folder || f.AllFolders.Contains(folder))) + 1;
-            if (record && !tab.IsBlank)
-            {
-                ClosedTabs.Add(new ClosedTab { Url = tab.Url, Title = tab.Title, CustomTitle = tab.CustomTitle, SpaceId = space.Id, ProfileId = space.ProfileId, Index = index, History = tab.History.Take() });
-                if (ClosedTabs.Count > ClosedTabLimit) ClosedTabs.RemoveRange(0, ClosedTabs.Count - ClosedTabLimit);
-            }
+            if (record) Record(tab, space, index);
             list.Remove(tab);
             foreach (var other in AllTabs) if (other.Opener == tab) other.Opener = tab.Opener;
         }
@@ -187,6 +183,14 @@ public sealed class Browser
             if (SelectedTab is { } next) next.LastActive = DateTimeOffset.UtcNow;
             SelectionChanged?.Invoke(section == Section.Tabs ? null : tab);
         }
+    }
+
+    /// <summary>For Reopen Closed Tab.</summary>
+    private void Record(Tab tab, Space space, int index)
+    {
+        if (tab.IsBlank) return;
+        ClosedTabs.Add(new ClosedTab { Url = tab.Url, Title = tab.Title, CustomTitle = tab.CustomTitle, SpaceId = space.Id, ProfileId = space.ProfileId, Index = index, History = tab.History.Take() });
+        if (ClosedTabs.Count > ClosedTabLimit) ClosedTabs.RemoveRange(0, ClosedTabs.Count - ClosedTabLimit);
     }
 
     /// <summary>The tab in the pane after this one's, or before it for the last.</summary>
@@ -548,7 +552,11 @@ public sealed class Browser
         if (SpaceOf(folder) is not { } space) return;
         var previous = SelectedTab;
         var tabs = folder.AllTabs.ToList();
+        // Where the folder is, if that's among the open tabs, which is where they'd come back.
+        var index = Math.Max(0, space.TabItems.FindIndex(i => i is Folder f && (f == folder || f.AllFolders.Contains(folder))));
         Detach(folder, space);
+        // The first one last, so that it's the first to come back.
+        foreach (var tab in tabs.AsEnumerable().Reverse()) Record(tab, space, index);
         foreach (var tab in tabs)
         {
             RemoveFromSplits(tab);
