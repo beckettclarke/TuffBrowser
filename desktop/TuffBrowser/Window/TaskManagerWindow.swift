@@ -574,9 +574,11 @@ final class TaskManagerModel: @unchecked Sendable {
     func activate(_ entry: TaskEntry) {
         switch entry.kind {
         case .tab(let tabID, _):
-            guard let pair = liveTabs[tabID] else { return }
-            pair.browser.select(pair.tab)
-            pair.browser.window?.makeKeyAndOrderFront(nil)
+            // The page may have moved or closed since the last sample.
+            guard let tab = liveTabs[tabID]?.tab, let browser = tab.browser,
+                  browser.peekTab === tab || browser.section(of: tab) != nil else { return }
+            browser.select(tab)
+            browser.window?.makeKeyAndOrderFront(nil)
             NSApp.activate(ignoringOtherApps: true)
         case .extensionProcess:
             AppDelegate.shared?.showSettings(tab: .extensions)
@@ -606,8 +608,8 @@ final class TaskManagerModel: @unchecked Sendable {
     }
 
     func closeTab(_ entry: TaskEntry) {
-        guard case .tab(let tabID, _) = entry.kind, let pair = liveTabs[tabID] else { return }
-        pair.browser.close(pair.tab)
+        guard case .tab(let tabID, _) = entry.kind, let tab = liveTabs[tabID]?.tab, let browser = tab.browser else { return }
+        if browser.peekTab === tab { browser.closePeek() } else { browser.close(tab) }
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in self?.refresh() }
     }
 
