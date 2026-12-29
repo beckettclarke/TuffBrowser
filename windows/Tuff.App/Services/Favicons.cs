@@ -10,7 +10,9 @@ namespace Tuff;
 /// (`GetFaviconAsync`) as pages load; only ones it never gave us are fetched.</summary>
 public static class Favicons
 {
-    private static readonly Dictionary<string, Task<byte[]?>> s_data = [];
+    private static readonly Dictionary<string, (Task<byte[]?> Data, DateTime At)> s_data = [];
+    /// <summary>One that couldn't be fetched (Tuff was offline, say) is tried again after this long.</summary>
+    private static readonly TimeSpan s_again = TimeSpan.FromMinutes(2);
     private static readonly HttpClient s_http = new() { Timeout = TimeSpan.FromSeconds(10), MaxResponseContentBufferSize = 1 << 20 };
 
     private static string FileFor(string url) =>
@@ -53,18 +55,18 @@ public static class Favicons
     public static void Keep(string url, byte[] png)
     {
         if (png.Length == 0) return;
-        s_data[url] = Task.FromResult<byte[]?>(png);
+        s_data[url] = (Task.FromResult<byte[]?>(png), DateTime.UtcNow);
         _ = Task.Run(() =>
         {
             try { Directory.CreateDirectory(Path.GetDirectoryName(FileFor(url))!); File.WriteAllBytes(FileFor(url), png); }
-            catch (IOException) { }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
         });
     }
 
     public static async Task<ImageSource?> Load(string url, int size)
     {
-        if (!s_data.TryGetValue(url, out var data)) s_data[url] = data = Task.Run(() => Fetch(url));
-        if (await data is not { Length: > 0 } bytes) return null;
+        if (!s_data.TryGetValue(url, out var known) || known.Data is { IsCompleted: true, Result: null } && DateTime.UtcNow - known.At > s_again) s_data[url] = known = (Task.Run(() => Fetch(url)), DateTime.UtcNow);
+        if (await known.Data is not { Length: > 0 } bytes) return null;
         try
         {
             using var stream = new InMemoryRandomAccessStream();
@@ -96,13 +98,13 @@ public static class Favicons
                     ? Convert.FromBase64String(Uri.UnescapeDataString(url[(comma + 1)..])) : Encoding.UTF8.GetBytes(Uri.UnescapeDataString(url[(comma + 1)..]));
             }
             var file = FileFor(url);
-            if (File.Exists(file)) return await File.ReadAllBytesAsync(file);
+            if (File.Exists(file) && await File.ReadAllBytesAsync(file) is { Length: > 0 } kept) return kept;
             if (!Uri.TryCreate(url, UriKind.Absolute, out var uri) || uri.Scheme is not ("http" or "https")) return null;
             var bytes = await s_http.GetByteArrayAsync(uri);
-            Directory.CreateDirectory(Path.GetDirectoryName(file)!);
-            await File.WriteAllBytesAsync(file, bytes);
+            try { Directory.CreateDirectory(Path.GetDirectoryName(file)!); await File.WriteAllBytesAsync(file, bytes); }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }  // It's fetched again next time.
             return bytes;
         }
-        catch (Exception e) when (e is HttpRequestException or IOException or FormatException or TaskCanceledException) { return null; }
+        catch (Exception) { return null; }
     }
 }
