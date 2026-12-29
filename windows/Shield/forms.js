@@ -191,38 +191,26 @@
   }
 
   var focused = null;
-  var armed = false;
-  function arm() {
-    if (armed) return;
-    armed = true;
-    window.addEventListener('scroll', onScroll, true);
-  }
-  function onScroll() {
-    if (focused) post({ type: 'blur' });
-  }
+  function dismiss() { post({ type: 'blur' }); }
 
   function reportFocus(el) {
     var card = offeredCardKind(el);
-    if (card) {
-      if (!onScreen(el)) return;
-      arm();
-      focused = el;
-      var cr = el.getBoundingClientRect();
-      post({ type: 'card', field: card.kind, rect: [cr.left, cr.top, cr.width, cr.height] });
-      return;
-    }
-    if (!isField(el)) return;
-    var kind = contactKind(el);
+    var kind = card || contactKind(el);
     if (!kind || !onScreen(el)) return;
-    arm();
     focused = el;
+    // Only the first scroll dismisses this announcement. Keep the field for a pending fill.
+    window.addEventListener('scroll', dismiss, { capture: true, once: true });
     var r = el.getBoundingClientRect();
-    post({ type: 'focus', field: kind.kind, rect: [r.left, r.top, r.width, r.height] });
+    post({ type: card ? 'card' : 'focus', field: kind.kind, rect: [r.left, r.top, r.width, r.height] });
   }
 
   document.addEventListener('focusin', function (e) { reportFocus(e.target); }, true);
   document.addEventListener('focusout', function (e) {
-    if (e.target === focused) { focused = null; post({ type: 'blur' }); }
+    if (e.target !== focused) return;
+    focused = null;
+    window.removeEventListener('scroll', dismiss, true);
+    // Mobile keeps suggestions through a scroll while the field still has the keyboard.
+    dismiss();
   }, true);
 
   // The value setter of the element's own prototype, then input and change, so pages built
