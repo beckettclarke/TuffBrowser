@@ -852,6 +852,14 @@ final class WebStackView: NSView {
         ExtensionDebugger.shared.updateViewportSize(newSize, of: browser)
     }
 
+    /// From nothing to its first size, pages are made to fill the host: their resizing masks would add that size to the one they came with
+    /// (see `show`). After that the masks do it, which leaves room for a docked Web Inspector.
+    override func resizeSubviews(withOldSize oldSize: NSSize) {
+        guard !bounds.isEmpty else { return }
+        guard oldSize.width <= 0 || oldSize.height <= 0 else { return super.resizeSubviews(withOldSize: oldSize) }
+        for sub in subviews { sub.frame = bounds }
+    }
+
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
         guard window == nil, let webView = current, webView.superview === self else { return }
@@ -889,7 +897,9 @@ final class WebStackView: NSView {
         }
         let fade = animated && old != nil && window != nil && !outgoingNeedsHost
         ExtensionDebugger.shared.returningToScreen(webView) {
-            webView.frame = bounds
+            // A new host (every tab's card has its own) has no size yet. The page keeps the one it had until then
+            // (`resizeSubviews`): told it is 0 × 0, a page that draws only the rows in view, as Google Drive does, loses its place.
+            if !bounds.isEmpty { webView.frame = bounds }
             webView.autoresizingMask = [.width, .height]
             let systemAppearance = NSApp.effectiveAppearance
             if webView.appearance?.name != systemAppearance.name {
