@@ -1011,3 +1011,19 @@ fn closed_and_archived_tabs_reopen_with_their_original_profile() {
     assert_eq!(b.spaces.len(), 2);
     assert!(b.spaces[0].tabs.is_empty());
 }
+
+#[test]
+fn expired_archive_entries_are_pruned_even_if_idle_closing_is_off() {
+    let mut b = bottom();
+    for name in ["old", "recent"] {
+        open(&mut b, name);
+        action(&mut b, "archive", json!({}));
+    }
+    b.archived[0]["archivedAt"] = json!(now() - 31.0 * 86400.0);
+    let mut b = Browser::restore(b.snapshot(true, true));
+    assert_eq!(b.archived.len(), 1);
+    assert_eq!(b.archived[0]["url"], "https://recent.example/");
+    b.archived[0]["archivedAt"] = json!(now() - 31.0 * 86400.0);
+    assert!(b.expire_archive());
+    assert!(b.archived.is_empty());
+}

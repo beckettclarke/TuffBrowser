@@ -735,6 +735,7 @@ impl App {
 
     pub(super) fn housekeeping(&mut self) {
         for w in self.windows.values_mut() {
+            w.browser.expire_archive();
             let archive = w.browser.tabs_to_archive();
             let mut candidates = w.browser.tabs_to_unload();
             candidates.extend(archive.iter().cloned());

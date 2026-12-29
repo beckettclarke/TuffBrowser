@@ -351,11 +351,13 @@ impl Browser {
         self.select(&id)
     }
 
-    pub(super) fn expire_archive(&mut self) -> bool {
+    pub fn expire_archive(&mut self) -> bool {
         let before = self.archived.len();
         let oldest = now() - ARCHIVE_AGE;
         self.archived
             .retain(|t| t["archivedAt"].as_f64().is_some_and(|v| v >= oldest));
+        self.archived
+            .drain(..self.archived.len().saturating_sub(ARCHIVE_LIMIT));
         before != self.archived.len()
     }
 

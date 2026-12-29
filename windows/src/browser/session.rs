@@ -140,6 +140,7 @@ impl Browser {
         // Keep the saved order until the host supplies its actual preferences.
         b.settings = json!({"tabs":{"unifiedTabArea":unified}});
         b.ensure_space();
+        b.expire_archive();
         // Resolve legacy ownership before a space can be reassigned or deleted.
         for entry in b.closed.iter_mut().chain(&mut b.archived) {
             if entry["profileID"].is_null()
