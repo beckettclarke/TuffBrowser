@@ -351,7 +351,7 @@ public sealed class Page
         }
         Failed = null;
         FollowSite(e.Uri);
-        if (!IsInternal && Viewer.Starting(e.Uri) && !Card.IsWaiting) Card.Wait();
+        if (!IsInternal && Viewer.Starting(e.Uri, e.NavigationKind == CoreWebView2NavigationKind.Reload) && !Card.IsWaiting) Card.Wait();
         Card.HideError();
         Card.CloseReader();
         Card.CloseSuggestions();

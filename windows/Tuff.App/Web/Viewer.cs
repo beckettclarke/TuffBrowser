@@ -32,9 +32,15 @@ public sealed class Viewer(Page page)
     private static string Ending(string? url) => url is not null && Uri.TryCreate(url, UriKind.Absolute, out var uri) ? Path.GetExtension(uri.AbsolutePath).ToLowerInvariant() : "";
 
     /// <summary>A page starts to load. True when it's likely a file with a page here.</summary>
-    public bool Starting(string url)
+    public bool Starting(string url, bool isReload)
     {
-        if (_answer is not null) return true;
+        if (_answer is not null)
+        {
+            if (isReload || url.Split('#')[0] == _showing?.Split('#')[0]) return true;
+            // Somewhere else, before the file was loaded again as its page.
+            _answer = null;
+            _ = page.Devtools("Fetch.disable");
+        }
         (Kind, Unsaved) = (null, null);
         return IsHidingText = Ending(url) is var ending && (s_endings.Contains(ending) || s_pictures.Contains(ending));
     }
@@ -117,8 +123,17 @@ public sealed class Viewer(Page page)
         }
         var pattern = new StringBuilder();
         foreach (var c in url.Split('#')[0]) { if (c is '*' or '?' or '\\') pattern.Append('\\'); pattern.Append(c); }
+        _showing = url;
         await page.Devtools("Fetch.enable", new JsonObject { ["patterns"] = new JsonArray(new JsonObject { ["urlPattern"] = pattern.ToString(), ["resourceType"] = "Document" }) }.ToJsonString());
-        (Kind, _showing) = (kind, url);
+        // The user went on in the meantime.
+        if (_answer != html || core.Source != url)
+        {
+            if (_answer != html) return;
+            _answer = null;
+            await page.Devtools("Fetch.disable");
+            return;
+        }
+        Kind = kind;
         await page.Devtools("Page.reload");
     }
 
