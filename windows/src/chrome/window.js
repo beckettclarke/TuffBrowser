@@ -130,6 +130,10 @@ function suggest(value) {
 }
 query.oninput = e => { if (!e.isComposing) suggest(query.value); };
 query.oncompositionend = () => suggest(query.value);
+const engineNames = {
+  google:'Google', duckduckgo:'DuckDuckGo', bing:'Bing', brave:'Brave Search',
+  ecosia:'Ecosia', kagi:'Kagi', startpage:'Startpage', perplexity:'Perplexity'
+};
 function fillResults() {
   const q = typed.trim().toLowerCase(), split = mode === 'split';
   const words = q.split(/\s+/);
@@ -141,29 +145,37 @@ function fillResults() {
     seen.add(key);
     items.push({title, detail, symbol, action, args, keys});
   }
-  const tabs = state.tabs.filter(t => t.url && t.id !== state.selected && (!split || !state.split.includes(t.id)) && matches(t.title+' '+t.url));
+  const eligible = t => t && t.url && t.url !== 'about:blank' && t.id !== state.selected && (!split || !state.split.includes(t.id));
+  const tabs = state.tabs.filter(t => eligible(t) && matches(t.title+' '+t.url));
   tabs.sort((a,b) => b.lastActive - a.lastActive);
+  const addTab = t => add(t.title || t.url,split ? 'Open in Split View' : q ? 'Switch to Tab' : 'Recent Tab','globe',split ? 'split' : 'select',{id:t.id,url:t.url});
+  if (split) tabs.slice(0,8).forEach(addTab);
   const commands = !split && q.length >= 2 ? state.commands.filter(c => !/\d$/.test(c.id) && matches(c.title+' '+c.group))
       .sort((a,b) => Number(b.title.toLowerCase().startsWith(q))-Number(a.title.toLowerCase().startsWith(q)) || a.title.length-b.title.length) : [];
   const addCommand = c => add(c.title.replace(/…$/,''),c.group,c.symbol,c.id,{},c.keys);
   if (commands[0]?.title.replace(/…$/,'').toLowerCase() === q) addCommand(commands[0]);
   if (q) {
     const direct = /^(?:[a-z][\w+.-]*:|localhost\b)|^\S+\.\S+$/.test(q);
-    add(typed.trim(), direct ? 'Go to Address' : 'Search '+(state.engine || 'the web'),direct ? 'arrow.up.right' : 'magnifyingglass','navigate',{url:typed.trim()});
+    // Replace the instant row when Swift resolves the same input. Explicit
+    // schemes and Windows paths still go through the host's address handler.
+    const input = typed.trim();
+    const primary = remote.find(item => item.primary && item.title === input && item.url);
+    const resolved = /^(?:[a-z][\w+.-]*:|\\\\)/i.test(input) ? null : primary;
+    const detail = direct ? 'Go to Address' : 'Search '+(engineNames[state.engine] || 'the web');
+    add(input, resolved?.subtitle || detail, resolved?.symbol || (direct ? 'arrow.up.right' : 'magnifyingglass'),
+        'navigate',{url:resolved?.url || input});
+    if (primary) seen.add(primary.url);
   }
-  if (split || state.search?.openTabSuggestions !== false) {
-    for (const t of tabs.slice(0,split ? 8 : q ? 2 : 4)) {
-      add(t.title,split ? 'Open in Split View' : q ? 'Switch to Tab' : 'Recent Tab','globe',split ? 'split' : 'select',{id:t.id,url:t.url});
-    }
-  }
+  if (!split && state.search?.openTabSuggestions !== false) tabs.slice(0,q ? 2 : 4).forEach(addTab);
   commands.slice(0,3).forEach(addCommand);
   if (!split && q.length >= 2) for (const s of state.spaces.filter((s,i) => i !== state.currentSpace && matches(s.name)).slice(0,2)) {
     add(s.name,'Space',s.icon,'space',{id:s.id});
   }
   for (const item of remote) {
-    const tab = item.id && byId(state.tabs,item.id);
-    if (tab && tab.id !== state.selected) add(item.title || tab.title,'Switch to Tab','globe',split ? 'split' : 'select',{id:tab.id,url:tab.url});
-    else if (item.url) add(item.title || item.url,item.subtitle || item.url,item.symbol || 'clock','navigate',{url:item.url});
+    if (item.id) {
+      const tab = byId(state.tabs,item.id);
+      if (eligible(tab)) addTab(tab);
+    } else if (item.url) add(item.title || item.url,item.subtitle || item.url,item.symbol || 'clock','navigate',{url:item.url});
   }
   if (state.search?.bookmarkSuggestions !== false) {
     for (const b of state.bookmarks) {
