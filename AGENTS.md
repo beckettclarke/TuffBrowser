@@ -435,6 +435,9 @@ Examples:
 - Web downloads: WebKit starts them; big GETs from servers that take ranges are handed to
   `HTTPTransfer` (several connections, dynamic range splitting, pause/resume across relaunches) in
   `DownloadManager.takeOver` (`Downloads/TurboDownloads.swift`). Partial files end in `.tuffpart`.
+- **Links to files on a page that asks before it is left** (`beforeunload`; `Web/LeaveCheck.swift`): WebKit asks before the server has answered, and going
+  on stops everything the page is fetching, even if a file comes back. So the page is told to stay and the request is made as a download: a file is
+  that download, anything else shows the card and loads if the user leaves. Plain GETs only: a form isn't sent twice.
 - Torrents: `Downloads/Engine/` is a self-contained BitTorrent client (Foundation, Network and
   CryptoKit only): v1/v2/hybrid, µTP + TCP, MSE, DHT (v4/v6), PEX, LSD, UPnP/NAT-PMP/PCP, web seeds.
   Everything runs on `engineQueue`; disk work on `DiskIO`. Seeding is off by default

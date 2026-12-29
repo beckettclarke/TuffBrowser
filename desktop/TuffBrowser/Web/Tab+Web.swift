@@ -17,6 +17,7 @@ extension Tab: WKNavigationDelegate {
         #if DEBUG
         LaunchClock.mark("policyAction")
         #endif
+        leavingRequest = nil
         // JavaScript, pop-ups and autoplay, as Settings and the site's own choices say. A
         // subframe's load follows the page it is in.
         let pageURL = (navigationAction.targetFrame?.isMainFrame ?? true) ? navigationAction.request.url : webView.url
@@ -156,6 +157,8 @@ extension Tab: WKNavigationDelegate {
         }
         // A main-frame navigation is now in flight; extensions read it as `pendingUrl` until it commits.
         if isMainFrame {
+            // A jump within the page doesn't call off a link still being looked into.
+            if !Self.isSamePage(url, as: webView.url) { cancelLeaveCheck() }
             pendingURL = url
             // HTTPS for every site. Tuff's own error pages load at the address that failed, as is.
             let policy = url == errorPageURL ? .keepAsRequested : HTTPSUpgrade.policy(for: url, incognito: browser?.isPrivate ?? false)
@@ -200,6 +203,7 @@ extension Tab: WKNavigationDelegate {
                 )
                 switch decision {
                 case .allow:
+                    self.noteLeaving(navigationAction)
                     decisionHandler(.allow, preferences)
                 case .cancel:
                     if isMainFrame { self.pendingURL = nil }
@@ -230,7 +234,13 @@ extension Tab: WKNavigationDelegate {
             }
             return
         }
+        noteLeaving(navigationAction)
         decisionHandler(.allow, preferences)
+    }
+
+    /// The next thing WebKit does is ask the page whether it may be left (`beforeunload`).
+    private func noteLeaving(_ action: WKNavigationAction) {
+        leavingRequest = LeaveCheck.canCheck(action, incognito: browser?.isPrivate ?? false) ? action.request : nil
     }
 
     func webView(
@@ -248,11 +258,7 @@ extension Tab: WKNavigationDelegate {
             return
         }
         let defaultPolicy: () -> WKNavigationResponsePolicy = {
-            if let http = navigationResponse.response as? HTTPURLResponse,
-               let disposition = http.value(forHTTPHeaderField: "Content-Disposition"),
-               disposition.lowercased().hasPrefix("attachment") {
-                return .download
-            }
+            if LeaveCheck.isAttachment(navigationResponse.response) { return .download }
             // PDFs open in Tuff's own viewer (see Tab+PDF).
             if let policy = self.pdfPolicy(for: navigationResponse) {
                 return policy
@@ -390,6 +396,7 @@ extension Tab: WKNavigationDelegate {
         LaunchClock.mark("pageCommit")
         #endif
         pendingURL = nil
+        leaveAgreed = nil
         // The old document's ports to extensions close with it.
         ExtensionExternalMessaging.shared.pageGone(webView)
         ExtensionContentScripts.shared.pageGone(webView)
@@ -863,14 +870,71 @@ extension Tab: WKUIDelegate {
 
     /// The page has unsaved changes and asks before it is left (`beforeunload`): closing the
     /// tab, reloading or going elsewhere. The tab comes to the front, since the user is acting
-    /// on it.
+    /// on it. A link may lead to a file, which leaves the page where it is: `LeaveCheck` finds
+    /// out first, and only a page is asked about.
     @objc(_webView:runBeforeUnloadConfirmPanelWithMessage:initiatedByFrame:completionHandler:)
     func webView(
         _ webView: WKWebView, runBeforeUnloadConfirmPanelWithMessage message: String,
         initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping (Bool) -> Void
     ) {
-        guard !pageDialogsBlocked, let browser else { completionHandler(true); return }
-        if browser.selectedTab !== self { browser.select(self) }
+        guard !pageDialogsBlocked, browser != nil else { completionHandler(true); return }
+        let request = pendingClose == nil ? leavingRequest : nil
+        leavingRequest = nil
+        let agreed = leaveAgreed
+        leaveAgreed = nil
+        guard let request else {
+            beforeUnloadShowing = true
+            Task { @MainActor in
+                let leave = await askToLeave(message: message, frame: frame)
+                if !leave { pendingClose = nil }
+                completionHandler(leave)
+            }
+            return
+        }
+        // The user has just said so.
+        if let agreed, agreed == request.url { completionHandler(true); return }
+        completionHandler(false)
+        checkBeforeLeaving(for: request, message: message, frame: frame, in: webView)
+    }
+
+    /// The page stays while Tuff finds out what `request` leads to. A file downloads; for a page
+    /// the user is asked, and it is loaded if they leave.
+    private func checkBeforeLeaving(for request: URLRequest, message: String, frame: WKFrameInfo, in webView: WKWebView) {
+        cancelLeaveCheck()
+        let check = LeaveCheck(request) { [weak self, weak webView] answer in
+            guard let self, let webView, self.webView === webView else { return }
+            switch answer {
+            case .file(let handOver):
+                self.leaveCheck = nil
+                self.updateLoading()
+                handOver(self.browser?.isPrivate ?? false)
+                self.mainFrameBecameDownload(in: webView)
+            case .page:
+                let check = self.leaveCheck
+                Task { @MainActor in
+                    let leave = await self.askToLeave(message: message, frame: frame, check: check)
+                    // Gone somewhere else (or closed) meanwhile.
+                    guard let check, self.leaveCheck === check, self.webView === webView else { return }
+                    self.leaveCheck = nil
+                    self.updateLoading()
+                    if leave {
+                        self.leaveAgreed = request.url
+                        webView.load(request)
+                    } else {
+                        self.pendingURL = nil
+                    }
+                }
+            }
+        }
+        leaveCheck = check
+        updateLoading()
+        check.start(in: webView)
+    }
+
+    /// Shows the "Leave this page?" card.
+    @MainActor
+    private func askToLeave(message: String, frame: WKFrameInfo, check: LeaveCheck? = nil) async -> Bool {
+        if let browser, browser.selectedTab !== self { browser.select(self) }
         beforeUnloadShowing = true
         let prompt = Prompt(
             icon: favicon,
@@ -882,15 +946,12 @@ extension Tab: WKUIDelegate {
             cancelTitle: "Stay",
             destructive: true
         )
-        Task { @MainActor in
-            let answer = await ExtensionDebugger.shared.pageDialog(
-                in: self, type: "beforeunload", message: message, url: frame.request.url, prompt: prompt
-            ) { await self.askForPage(prompt) }
-            let leave = answer?.confirmed ?? true
-            beforeUnloadShowing = false
-            if !leave { pendingClose = nil }
-            completionHandler(leave)
-        }
+        check?.promptID = prompt.id
+        let answer = await ExtensionDebugger.shared.pageDialog(
+            in: self, type: "beforeunload", message: message, url: frame.request.url, prompt: prompt
+        ) { await self.askForPage(prompt) }
+        beforeUnloadShowing = false
+        return answer?.confirmed ?? true
     }
 
     /// The page called `window.print()` (a "Print" button on a receipt or boarding pass).

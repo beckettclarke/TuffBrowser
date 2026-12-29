@@ -227,6 +227,12 @@ final class Tab: NSObject, Identifiable {
     /// `HTTPSWarningHandler`).
     @ObservationIgnored var httpsWarningURL: URL?
     @ObservationIgnored var beforeUnloadShowing = false
+    /// The navigation WebKit was just let start, if `LeaveCheck` can find out where it leads
+    /// should the page object to being left.
+    @ObservationIgnored var leavingRequest: URLRequest?
+    @ObservationIgnored var leaveCheck: LeaveCheck?
+    /// Where the user has just agreed to leave the page for: it isn't asked about again.
+    @ObservationIgnored var leaveAgreed: URL?
     /// A sign-in the page sent, to offer for saving once the page moves on (`captured`).
     @ObservationIgnored var pendingLogin: CapturedLogin?
     @ObservationIgnored var pendingLoginShowing = false
@@ -865,6 +871,9 @@ final class Tab: NSObject, Identifiable {
         microphoneInUse = false
         isFullScreen = false
         guard let view = webView else { return }
+        cancelLeaveCheck()
+        leavingRequest = nil
+        leaveAgreed = nil
         observations.removeAll()
         if observingAudio {
             view.removeObserver(self, forKeyPath: Self.audioKeyPath)
@@ -944,11 +953,7 @@ final class Tab: NSObject, Identifiable {
                 self?.refreshHeaderColor()
             },
             view.observe(\.isLoading, options: [.new]) { [weak self] view, _ in
-                guard let self else { return }
-                if self.isLoading != view.isLoading {
-                    self.isLoading = view.isLoading
-                    self.browser?.tabDidChange(self, properties: .loading)
-                }
+                self?.updateLoading(view)
             },
             view.observe(\.canGoBack, options: [.new]) { [weak self] view, _ in
                 guard let self else { return }
@@ -1039,6 +1044,21 @@ final class Tab: NSObject, Identifiable {
         return states.allSatisfy { $0 == .muted } && (!speech || SpeechSessions.shared.isMuted(in: webView))
     }
 
+    /// Loading is the web view's, or finding out where a link leads (`LeaveCheck`).
+    func updateLoading(_ view: WKWebView? = nil) {
+        let loading = (view ?? webView)?.isLoading ?? false || leaveCheck != nil
+        guard isLoading != loading else { return }
+        isLoading = loading
+        browser?.tabDidChange(self, properties: .loading)
+    }
+
+    func cancelLeaveCheck() {
+        guard let check = leaveCheck else { return }
+        leaveCheck = nil
+        check.cancel()
+        updateLoading()
+    }
+
     override func observeValue(
         forKeyPath keyPath: String?, of object: Any?, change: [NSKeyValueChangeKey: Any]?, context: UnsafeMutableRawPointer?
     ) {
@@ -1108,6 +1128,10 @@ final class Tab: NSObject, Identifiable {
             return
         }
         cancelPendingMarkdown()
+        if leaveCheck != nil {
+            cancelLeaveCheck()
+            pendingURL = nil
+        }
         webView?.stopLoading()
     }
 
