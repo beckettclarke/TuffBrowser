@@ -43,16 +43,18 @@ extension URL {
     /// Two addresses for the same page: ignores the #fragment, a trailing slash, "www." and
     /// http vs https.
     func isSamePage(as other: URL) -> Bool {
-        func key(_ url: URL) -> String? {
-            guard var parts = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return nil }
-            parts.fragment = nil
-            if parts.scheme?.lowercased() == "http" { parts.scheme = "https" }
-            if let host = parts.host?.lowercased() { parts.host = host.hasPrefix("www.") ? String(host.dropFirst(4)) : host }
-            while parts.path.count > 1, parts.path.hasSuffix("/") { parts.path.removeLast() }
-            if parts.path == "/" { parts.path = "" }
-            return parts.string
-        }
-        return key(self) ?? absoluteString == key(other) ?? other.absoluteString
+        pageKey == other.pageKey
+    }
+
+    /// The same comparison for a set of pages, without re-parsing every URL for each lookup.
+    var pageKey: String {
+        guard var parts = URLComponents(url: self, resolvingAgainstBaseURL: false) else { return absoluteString }
+        parts.fragment = nil
+        if parts.scheme?.lowercased() == "http" { parts.scheme = "https" }
+        if let host = parts.host?.lowercased() { parts.host = host.hasPrefix("www.") ? String(host.dropFirst(4)) : host }
+        while parts.path.count > 1, parts.path.hasSuffix("/") { parts.path.removeLast() }
+        if parts.path == "/" { parts.path = "" }
+        return parts.string ?? absoluteString
     }
 
     /// `scheme://host[:port]` of an http or https address, which passwords and permissions are kept under;

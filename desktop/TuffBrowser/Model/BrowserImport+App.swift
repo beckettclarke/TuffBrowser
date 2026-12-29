@@ -151,7 +151,8 @@ extension BrowserImporter {
                 summary.spaces += 1
                 summary.pinnedTabs += space.allPinned.count
             }
-            for fav in layout.favorites where !profile.favorites.contains(where: { $0.url.map { Tab.samePage($0, fav.url) } ?? false }) {
+            var favorites = Set(profile.favorites.compactMap { $0.url?.pageKey })
+            for fav in layout.favorites where favorites.insert(fav.url.pageKey).inserted {
                 profile.favorites.append(makeTab(fav))
                 summary.favorites += 1
             }
@@ -181,12 +182,8 @@ extension BrowserImporter {
     /// with no colour yet) is there already adds to it, so importing twice changes nothing. Returns how many tabs and groups were added.
     @MainActor
     static func addOpenTabs(_ open: ImportedOpenTabs, to space: Space, newTabsAtTop: Bool, make: (ImportedTab, Bool) -> Tab) -> (tabs: Int, groups: Int) {
-        var present = space.allPinned.compactMap(\.url) + space.tabs.compactMap(\.url)
-        func isNew(_ tab: ImportedTab) -> Bool {
-            guard !present.contains(where: { Tab.samePage($0, tab.url) }) else { return false }
-            present.append(tab.url)
-            return true
-        }
+        var present = Set((space.allPinned + space.tabs).compactMap { $0.url?.pageKey })
+        func isNew(_ tab: ImportedTab) -> Bool { present.insert(tab.url.pageKey).inserted }
         var tabs = 0, groups = 0
         var pinnedItems: [PinnedItem] = []
         for tab in open.pinned where isNew(tab) {

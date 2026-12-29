@@ -58,7 +58,9 @@ final class BrowserImportAppTests: XCTestCase {
         XCTAssertEqual(space.tabs.map(\.title), ["", "A"], "the rest go in the tab list")
         XCTAssertNil(space.tabs.last?.homeURL, "a loose tab has no home page")
 
-        let again = BrowserImporter.addOpenTabs(open, to: space, newTabsAtTop: false, make: make)
+        var equivalent = open
+        equivalent.tabs.append(ImportedTab(title: "Also A", url: URL(string: "http://www.a.example/A/#title")!))
+        let again = BrowserImporter.addOpenTabs(equivalent, to: space, newTabsAtTop: false, make: make)
         XCTAssertEqual(again.tabs, 0, "importing twice adds nothing")
         XCTAssertEqual(space.folders.count, 1)
 
