@@ -71,7 +71,7 @@ window.tuffRender = next => {
   }
   if (next.panes !== prev.panes) panes.innerHTML = next.panes;
   for (const logo of document.querySelectorAll('.logo:empty')) logo.append($('#mark').content.cloneNode(true));
-  if (prev.selected !== next.selected && !$('#find').hidden) endFind(false);
+  if (prev.selected !== next.selected && !$('#find').hidden) endFind(false,prev.selected);
   layout();
 };
 
@@ -243,7 +243,8 @@ query.onkeydown = e => {
 
 // A find bar changes the page rectangle. It never hides the document.
 function find(backwards = false) {
-  send('findText',{text:needle.value,backwards});
+  if (!needle.value) $('#count').textContent = '';
+  send('findText',{id:state.selected,text:needle.value,backwards});
 }
 function openFind() {
   $('#find').hidden = false;
@@ -251,10 +252,10 @@ function openFind() {
   needle.focus();
   needle.select();
 }
-function endFind(focus) {
+function endFind(focus, id = state.selected) {
   $('#find').hidden = true;
   $('#count').textContent = '';
-  send('findText',{text:'',backwards:false});
+  if (id) send('findText',{id,text:'',backwards:false});
   layout();
   if (focus) send('focusPage');
 }
@@ -733,7 +734,9 @@ web.addEventListener('message', ({data:m}) => {
     case 'menu': openMenu('menu',null,point($('[data-cmd=menu]'))); break;
     case 'find': if (overlay) dismiss(false); openFind(); break;
     case 'findNext': case 'findPrevious': if ($('#find').hidden) openFind(); else find(m.cmd==='findPrevious'); break;
-    case 'findCount': $('#count').textContent=m.total ? m.current+' / '+m.total : 'No matches'; break;
+    case 'findCount':
+      if (!$('#find').hidden && m.text === needle.value) $('#count').textContent=m.total ? m.current+' / '+m.total : 'No matches';
+      break;
     case 'escape': escape(); break;
     case 'rename': case 'newSpace': case 'newProfile': case 'newFolder': naming(m.cmd,m.id?{id:m.id}:{}); break;
     case 'prompt': prompt(m); break;

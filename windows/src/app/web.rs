@@ -110,7 +110,7 @@ pub struct View {
     pub viewer: viewer::Viewer,
     pub start: Option<Instant>,
     pub bounds: Option<RECT>,
-    pub searching: String,
+    searching: Option<String>,
     pub navigating: bool,
     pub muted: bool,
 }
@@ -376,7 +376,7 @@ impl View {
             viewer,
             start: None,
             bounds: None,
-            searching: String::new(),
+            searching: None,
             navigating: false,
             muted: false,
         };
@@ -701,21 +701,58 @@ impl View {
         }
         enabled.as_bool()
     }
+    pub fn find_count(&self) -> WinResult<Option<Value>> {
+        let Some(term) = self.searching.as_ref().filter(|s| !s.is_empty()) else {
+            return Ok(None);
+        };
+        unsafe {
+            let find = self.web.cast::<ICoreWebView2_28>()?.Find()?;
+            let (mut total, mut current) = (0, 0);
+            find.MatchCount(&mut total)?;
+            find.ActiveMatchIndex(&mut current)?;
+            Ok(Some(
+                json!({"cmd":"findCount","text":term,"total":total,"current":current+1}),
+            ))
+        }
+    }
+
     pub fn find(&mut self, term: &str, previous: bool) -> WinResult<()> {
         unsafe {
             let find = self.web.cast::<ICoreWebView2_28>()?.Find()?;
             if term.is_empty() {
-                self.searching.clear();
-                return find.Stop();
+                if let Some(search) = &mut self.searching {
+                    search.clear();
+                    return find.Stop();
+                }
+                return Ok(());
             }
-            if self.searching == term {
+            if self.searching.as_deref() == Some(term) {
                 return if previous {
                     find.FindPrevious()
                 } else {
                     find.FindNext()
                 };
             }
-            self.searching = term.into();
+            let tag = self.tag;
+            if self.searching.is_none() {
+                // Start completes once. Moving between matches and changes
+                // to the document report their results through these events.
+                find.add_ActiveMatchIndexChanged(
+                    &FindActiveMatchIndexChangedEventHandler::create(Box::new(move |_, _| {
+                        tag.emit(json!({"event":"find"}));
+                        Ok(())
+                    })),
+                    &mut 0,
+                )?;
+                find.add_MatchCountChanged(
+                    &FindMatchCountChangedEventHandler::create(Box::new(move |_, _| {
+                        tag.emit(json!({"event":"find"}));
+                        Ok(())
+                    })),
+                    &mut 0,
+                )?;
+                self.searching = Some(String::new());
+            }
             let options = self
                 .web
                 .cast::<ICoreWebView2_2>()?
@@ -724,19 +761,16 @@ impl View {
                 .CreateFindOptions()?;
             options.SetFindTerm(&HSTRING::from(term))?;
             options.SetSuppressDefaultFindDialog(true)?;
-            let tag = self.tag;
-            let report = find.clone();
             find.Start(
                 &options,
                 &FindStartCompletedHandler::create(Box::new(move |status| {
                     status?;
-                    let (mut total, mut current) = (0, 0);
-                    report.MatchCount(&mut total)?;
-                    report.ActiveMatchIndex(&mut current)?;
-                    tag.emit(json!({"event":"find","total":total,"current":current+1}));
+                    tag.emit(json!({"event":"find"}));
                     Ok(())
                 })),
-            )
+            )?;
+            self.searching = Some(term.into());
+            Ok(())
         }
     }
 }

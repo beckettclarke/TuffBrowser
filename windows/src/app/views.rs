@@ -584,10 +584,11 @@ impl App {
                 return;
             }
             "find" => {
-                self.overlay(
-                    k,
-                    json!({"cmd":"findCount","current":msg["current"],"total":msg["total"]}),
-                );
+                if w.browser.selected().as_ref() == Some(&id)
+                    && let Ok(Some(count)) = v.find_count()
+                {
+                    self.overlay(k, count);
+                }
                 return;
             }
             "magnet" => {
