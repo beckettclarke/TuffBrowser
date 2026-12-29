@@ -219,10 +219,10 @@ public sealed partial class MainWindow
     {
         if (!await Prompts.Present(new Prompt { Symbol = "clock", Title = "Clear all history?", Message = "Every page in this profile’s history is removed, along with recently closed and archived tabs. Your open tabs stay. This can’t be undone.", Confirm = "Clear History", Destructive = true })) return false;
         await App.Core.Try("history.clear", new() { ["profile"] = profile });
-        Browser.ClosedTabs.RemoveAll(t => t.ProfileId?.ToString() == profile);
-        Browser.ArchivedTabs.RemoveAll(t => t.ProfileId?.ToString() == profile);
-        App.ForgetProfile(Guid.Parse(profile));
-        Browser.Edited();
+        // In every window that's open, and in those that were closed. A private window has a profile of its own.
+        var id = Guid.Parse(profile);
+        foreach (var browser in App.Windows.Select(w => w.Browser).Append(App.MainBrowser).Distinct()) browser.ForgetClosed(id);
+        App.ForgetProfile(id);
         return true;
     }
 

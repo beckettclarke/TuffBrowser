@@ -223,6 +223,12 @@ public sealed class Browser
         return policy == AfterClose.Above ? above ?? below : below ?? above;
     }
 
+    /// <summary>A profile's history was cleared, which its closed and archived tabs are part of.</summary>
+    public void ForgetClosed(Guid profile)
+    {
+        if (ClosedTabs.RemoveAll(t => t.ProfileId == profile) + ArchivedTabs.RemoveAll(t => t.ProfileId == profile) > 0) Notify();
+    }
+
     public Tab? ReopenClosedTab()
     {
         if (ClosedTabs.Count == 0) return null;

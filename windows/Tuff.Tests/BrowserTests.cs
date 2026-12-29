@@ -296,6 +296,20 @@ public class BrowserTests
     }
 
     [Fact]
+    public void ClearedHistoryTakesItsProfilesClosedTabs()
+    {
+        var first = _browser.CurrentProfile;
+        _browser.Close(Open("a"));
+        _browser.Archive([Open("b")], DateTimeOffset.UtcNow);
+        _browser.SetProfile(_browser.AddSpace(), _browser.AddProfile("Work"));
+        var c = Open("c");
+        _browser.Close(c);
+        _browser.ForgetClosed(first.Id);
+        Assert.Equal([c.Url], _browser.ClosedTabs.Select(t => t.Url));
+        Assert.Empty(_browser.ArchivedTabs);
+    }
+
+    [Fact]
     public void WhatWasAskedForHappensOnceTheUserHasAgreed()
     {
         var a = Open("a"); var b = Open("b"); var c = Open("c");
