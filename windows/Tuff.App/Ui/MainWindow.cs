@@ -574,8 +574,11 @@ public sealed partial class MainWindow : Window
     {
         if (_isLeaving) return false;
         _isLeaving = true;
+        _isQuitting = quit;
         try
         {
+            // A page that puts up one after another could keep its window open for ever.
+            foreach (var window in App.Windows.Where(w => w.IsLeaving).ToList()) window.Prompts.DismissPages();
             if (!await KeepChanges(quit)) return false;
             if (Question(quit || App.Windows.Count == 1, confirms: ready is null) is { } question && (Prompts.Current is not null || !await Prompts.Present(question))) return false;
             if (_isClosed || ready?.Invoke() == false) return false;
@@ -586,10 +589,12 @@ public sealed partial class MainWindow : Window
             CloseNow();
             return true;
         }
-        finally { _isLeaving = false; }
+        finally { _isLeaving = _isQuitting = false; }
     }
 
-    private bool _isLeaving;
+    private bool _isLeaving, _isQuitting;
+    /// <summary>It's about to close, by itself or as Tuff quits. Pages' questions wait till it's clear whether it does.</summary>
+    public bool IsLeaving => _isLeaving || App.Windows.Any(w => w._isQuitting);
 
     /// <summary>PDFs with changes nobody saved, here or in every window.</summary>
     private IEnumerable<Page> Unsaved(bool everywhere) => App.Windows.Where(w => everywhere || w == this).SelectMany(w => w.Browser.AllTabs.Select(t => t.Page as Page).Append(w.Peeked)).OfType<Page>().Where(p => p.Viewer.Unsaved is not null);

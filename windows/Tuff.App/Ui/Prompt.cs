@@ -33,6 +33,8 @@ public sealed record Prompt
     public string? Cancel { get; init; } = "Cancel";
     public string? Alternate { get; init; }
     public bool Destructive { get; init; }
+    /// <summary>A page's own (`alert`), which mustn't keep a window from closing.</summary>
+    public bool IsPageDialog { get; init; }
 }
 
 public sealed record PromptResult(bool Confirmed, bool Alternate, string[] Fields, bool Checked);
@@ -67,6 +69,20 @@ public sealed partial class PromptHost : Grid
         _waiting.Enqueue((prompt, answer));
         if (_current is null) Next();
         return answer.Task;
+    }
+
+    /// <summary>Answers what pages ask as if it was cancelled, on the card and waiting.</summary>
+    public void DismissPages()
+    {
+        var all = _waiting.ToList();
+        _waiting.Clear();
+        foreach (var one in all) if (!one.Prompt.IsPageDialog) _waiting.Enqueue(one);
+        if (_current is { Prompt.IsPageDialog: true } current)
+        {
+            Next();
+            all.Insert(0, current);
+        }
+        foreach (var one in all) if (one.Prompt.IsPageDialog) one.Answer.TrySetResult(new(false, false, [], false));
     }
 
     private void Next()

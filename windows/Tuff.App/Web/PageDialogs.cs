@@ -50,7 +50,7 @@ public static class PageDialogs
         }
         var result = await window.Prompts.Ask(new Prompt
         {
-            Symbol = "bubble.left", IconUrl = icon, Title = $"{who} says", Message = message, Confirm = "OK",
+            IsPageDialog = true, Symbol = "bubble.left", IconUrl = icon, Title = $"{who} says", Message = message, Confirm = "OK",
             Cancel = e.Kind == CoreWebView2ScriptDialogKind.Alert ? null : "Cancel",
             Fields = e.Kind == CoreWebView2ScriptDialogKind.Prompt ? [new("", e.DefaultText)] : [],
             Checkbox = page is not null && ++page.Dialogs > 1 ? "Don’t let this page show more dialogs" : null,

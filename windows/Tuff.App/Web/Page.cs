@@ -679,7 +679,7 @@ public sealed class Page
     {
         while (!_closed)
         {
-            if (Window.Browser.VisibleTabs.Contains(Tab) || Window.Peeked == this) return true;
+            if (!Window.IsLeaving && (Window.Browser.VisibleTabs.Contains(Tab) || Window.Peeked == this)) return true;
             await Task.Delay(150);
         }
         return false;
