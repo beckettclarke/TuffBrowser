@@ -13,7 +13,7 @@ internal sealed partial class TuffJson : JsonSerializerContext;
 public sealed partial class ExtensionHost
 {
     private readonly Dictionary<Guid, int> _downloadIds = [];
-    private readonly Dictionary<int, string> _downloadWas = [];
+    private readonly Dictionary<int, (string About, bool IsPrivate)> _downloadWas = [];
 
     private int IdOf(DownloadItem item)
     {
@@ -97,6 +97,11 @@ public sealed partial class ExtensionHost
     public void DownloadsChanged()
     {
         if (!Hears("downloads.onCreated", "downloads.onChanged", "downloads.onErased")) { _downloadWas.Clear(); return; }
+        // Incognito's are for the extensions in there alone.
+        void Say(bool isPrivate, string name, JsonNode about)
+        {
+            foreach (var profile in App.Windows.Where(w => w.Browser.IsPrivate == isPrivate).SelectMany(w => w.Browser.IsPrivate ? [ProfileName(w.Browser)] : w.Browser.Profiles.Select(ProfileName)).Distinct().ToList()) TellAll(profile, name, _ => [about]);
+        }
         var isFirst = _downloadWas.Count == 0;
         var here = new HashSet<int>();
         foreach (var item in App.Downloads.Items)
@@ -107,13 +112,13 @@ public sealed partial class ExtensionHost
             var now = new JsonObject { ["state"] = about["state"]!.DeepClone(), ["paused"] = about["paused"]!.DeepClone(), ["filename"] = item.Path, ["fileSize"] = about["fileSize"]!.DeepClone() };
             var text = now.ToJsonString();
             var isKnown = _downloadWas.TryGetValue(id, out var was);
-            _downloadWas[id] = text;
-            if (isKnown ? was == text : isFirst && item.State is not DownloadState.Running) continue;
-            if (!isKnown) { TellAll(null, "downloads.onCreated", _ => [about]); continue; }
+            _downloadWas[id] = (text, item.IsPrivate);
+            if (isKnown ? was.About == text : isFirst && item.State is not DownloadState.Running) continue;
+            if (!isKnown) { Say(item.IsPrivate, "downloads.onCreated", about); continue; }
             var delta = new JsonObject { ["id"] = id };
-            foreach (var (key, value) in (JsonObject)JsonNode.Parse(was!)!) if (!Same(value, now[key])) delta[key] = new JsonObject { ["previous"] = value?.DeepClone(), ["current"] = now[key]?.DeepClone() };
-            TellAll(null, "downloads.onChanged", _ => [delta]);
+            foreach (var (key, value) in (JsonObject)JsonNode.Parse(was.About)!) if (!Same(value, now[key])) delta[key] = new JsonObject { ["previous"] = value?.DeepClone(), ["current"] = now[key]?.DeepClone() };
+            Say(item.IsPrivate, "downloads.onChanged", delta);
         }
-        foreach (var gone in _downloadWas.Keys.Except(here).ToList()) { _downloadWas.Remove(gone); TellAll(null, "downloads.onErased", _ => [gone]); }
+        foreach (var gone in _downloadWas.Keys.Except(here).ToList()) { _downloadWas.Remove(gone, out var was); Say(was.IsPrivate, "downloads.onErased", gone); }
     }
 }
