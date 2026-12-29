@@ -90,7 +90,7 @@ public static class Menus
         menu.Item(tab.IsMuted ? "Unmute" : "Mute", tab.IsMuted ? "speaker.wave.2" : "speaker.slash", () => Mute(tab, !tab.IsMuted));
         if (tab.CapturesWith is not null) Capture(menu, tab);
         if (tab.Page is Page awake && !awake.IsInternal) menu.Item(tab.IsFloating ? "Exit Picture in Picture" : "Picture in Picture", tab.IsFloating ? "pip.exit" : "pip.enter", () => _ = window.Float(awake));
-        if (tab.IsAwake && !browser.VisibleTabs.Contains(tab)) menu.Item("Unload to Save Memory", "moon.zzz", () => window.Sleep(tab));
+        if (tab.IsAwake && !browser.VisibleTabs.Contains(tab)) menu.Item("Unload to Save Memory", "moon.zzz", () => _ = window.AskToSleep(tab));
         menu.Line();
         if (section != Section.Tabs)
             return menu.Item("Unload Tab", "minus.circle", () => browser.Close(tab), enabled: tab.IsAwake).Item(section == Section.Favorites ? "Delete Favourite" : "Delete Pinned Tab", "trash", () => browser.Remove(tab), color: Theme.Red);

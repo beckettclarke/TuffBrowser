@@ -704,6 +704,7 @@ public sealed class Page
         var deferral = e.GetDeferral();
         try
         {
+            if (Window.WebApp is not null && !await Window.LeavePeek()) { e.Handled = true; return; }
             // A click with Ctrl or the middle button opens behind; with Shift as well, in front.
             var behind = (Views.IsCtrlDown || Keyboard.MiddleClickedJustNow) != App.Settings.Current.Tabs.ForegroundLinks
                 ? !Views.IsShiftDown && !e.WindowFeatures.HasSize && (Views.IsCtrlDown || Keyboard.MiddleClickedJustNow) : false;

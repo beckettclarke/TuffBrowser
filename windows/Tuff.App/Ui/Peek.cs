@@ -30,7 +30,7 @@ public sealed partial class MainWindow
     /// <summary>A web app's pop-up or sign-in window, which has no tab to go in. The site fills it, and it can talk to the page that opened it.</summary>
     public Page PeekPopup(string? url)
     {
-        ClosePeek();
+        DropPeek();
         var page = new Page(this, new Tab { Url = url, Opener = Browser.SelectedTab });
         Peeked = page;
         _pages.Add(page.Card);
@@ -40,8 +40,19 @@ public sealed partial class MainWindow
         return page;
     }
 
+    /// <summary>Closes the card, once the user has said what to do with changes to a PDF in it.</summary>
+    public void ClosePeek() => _ = LeavePeek();
+
+    /// <summary>False when it stays open.</summary>
+    public async Task<bool> LeavePeek()
+    {
+        if (Peeked is { Viewer.Unsaved: not null } page && (!await page.Viewer.MayGo("close it") || Peeked != page)) return false;
+        DropPeek();
+        return true;
+    }
+
     /// <summary>Closes the card and throws its page away.</summary>
-    public void ClosePeek()
+    private void DropPeek()
     {
         if (TakePeek() is not { } page) return;
         if (_fullScreen == page) PageFullScreen(page, false);
@@ -51,13 +62,11 @@ public sealed partial class MainWindow
     }
 
     /// <summary>Keeps the page as a tab after the current one, and shows it, or puts it beside the current tab.</summary>
-    public void KeepPeek(bool split = false)
+    public async void KeepPeek(bool split = false)
     {
         if (WebApp is not null)
         {
-            if (Peeked?.Tab.Url is not { } url) return;
-            ClosePeek();
-            WebApps.OpenInTuff(url);
+            if (Peeked?.Tab.Url is { } url && await LeavePeek()) WebApps.OpenInTuff(url);
             return;
         }
         var anchor = Browser.SelectedTab;

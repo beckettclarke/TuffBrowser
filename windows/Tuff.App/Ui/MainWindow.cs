@@ -346,8 +346,12 @@ public sealed partial class MainWindow : Window
 
     private void Selected(Tab? previous)
     {
-        // Another tab coming to the front (a link in the card that opens one) ends the peek.
-        if (Browser.SelectedTab != previous) ClosePeek();
+        // Another tab coming to the front (a link in the card that opens one) ends the peek. A PDF with changes nobody saved goes on as a tab.
+        if (Browser.SelectedTab != previous)
+        {
+            if (Peeked is { Viewer.Unsaved: not null } && WebApp is null && TakePeek() is { Tab: var kept }) Browser.Insert(kept, previous);
+            else DropPeek();
+        }
         if (Browser.SelectedTab is { } tab && tab.Page is null && !tab.IsBlank) Wake(tab);
         if (previous?.Page is Page { Card.IsFinding: true } old && !Browser.VisibleTabs.Contains(previous)) old.Card.CloseFind();
         if (_titled is not null) _titled.PropertyChanged -= TitleChanged;
@@ -415,12 +419,15 @@ public sealed partial class MainWindow : Window
 
     private void Release(Tab tab)
     {
-        if (tab.Page is Page peeked && peeked == Peeked) { ClosePeek(); return; }
+        if (tab.Page is Page peeked && peeked == Peeked) { DropPeek(); return; }
         if (tab.Page is not Page page) return;
         if (_fullScreen == page) PageFullScreen(page, false);
         page.Close();
         _pages.Remove(page.Card);
     }
+
+    /// <summary>The user wants a tab's page gone from memory.</summary>
+    public async Task AskToSleep(Tab tab) { if (tab.Page is Page page && await page.Viewer.MayGo("unload the tab") && tab.Page == page) Sleep(tab); }
 
     /// <summary>Lets a tab's page go to free its memory. The tab stays, and loads again when it's next shown.</summary>
     public void Sleep(Tab tab)
@@ -433,7 +440,7 @@ public sealed partial class MainWindow : Window
     /// <summary>Starts a tab's page again in a new web view, after a crash or when the old one can't show what's next.</summary>
     public void Reopen(Tab tab)
     {
-        if (tab.Page is Page peeked && peeked == Peeked) { ClosePeek(); if (tab.Url is { } url) Peek(url); return; }
+        if (tab.Page is Page peeked && peeked == Peeked) { DropPeek(); if (tab.Url is { } url) Peek(url); return; }
         Release(tab);
         Wake(tab);
         ShowPages();
@@ -549,7 +556,8 @@ public sealed partial class MainWindow : Window
     {
         foreach (var page in Unsaved(isQuitting).ToList())
         {
-            page.Window.Browser.Select(page.Tab);
+            if (page != page.Window.Peeked) page.Window.Browser.Select(page.Tab);
+            if (page.Window != this) page.Window.BringForward();
             if (!await page.Viewer.MayGo(isQuitting || App.Windows.Count == 1 ? "quit" : "close the window")) return false;
         }
         return true;

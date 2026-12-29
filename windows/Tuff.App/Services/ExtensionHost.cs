@@ -327,7 +327,7 @@ public sealed partial class ExtensionHost
                 }
                 return null;
             }
-            case "discard": { var (window, tab) = TabOf(call, call.Number(0)); if (window.Browser.SelectedTab != tab) window.Sleep(tab); return null; }
+            case "discard": { var (window, tab) = TabOf(call, call.Number(0)); if (tab.Page is Page { Viewer.Unsaved: not null }) throw new ExtensionException("Cannot discard a PDF with unsaved changes."); if (window.Browser.SelectedTab != tab) window.Sleep(tab); return null; }
             case "group":
             {
                 var tabs = call.Numbers(0).Select(id => TabOf(call, id)).ToList();

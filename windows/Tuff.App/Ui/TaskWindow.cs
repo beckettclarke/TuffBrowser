@@ -256,7 +256,7 @@ public sealed partial class TaskWindow : Window
     /// <summary>Unloads a tab, or starts an extension again.</summary>
     private async void Free(TaskEntry entry)
     {
-        if (TabOf(entry) is var (window, tab)) window.Sleep(tab);
+        if (TabOf(entry) is var (window, tab)) { if (tab.Page is Page { Viewer.Unsaved: not null }) window.BringForward(); await window.AskToSleep(tab); }
         else if (ExtensionOf(entry) is { } record) { await App.Extensions.SetEnabled(record, false); await App.Extensions.SetEnabled(record, true); }
         Soon();
     }
