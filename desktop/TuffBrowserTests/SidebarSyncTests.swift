@@ -80,6 +80,47 @@ final class SidebarSyncTests: XCTestCase {
         return merge
     }
 
+    func testFirstSyncPairsDuplicatePagesInLocalOrderWithinEachGroup() {
+        var sidebar = tuffSidebar(), memory = SidebarSync.Memory()
+        let page = "https://example.org/path"
+        let tabs = (0..<7).map { SidebarSnapshot.Tab(id: UUID(), url: "http://www.EXAMPLE.org/path/#\($0)", title: "") }
+        sidebar.spaces[0].pinned = [
+            .tab(tabs[0]),
+            .folder(.init(id: UUID(), name: "Outer", items: [
+                .folder(.init(id: UUID(), name: "Inner", tabs: [tabs[1], tabs[2]])),
+            ])),
+            .tab(tabs[3]), .tab(tabs[4]),
+        ]
+        sidebar.spaces[0].tabs = [tabs[5]]
+        sidebar.profiles[0].favorites = [tabs[6]]
+        var server = ["home": record("home", "space", ["name": "Home"])]
+        for id in ["p4", "p3", "p2", "p1"] { server[id] = zenTab(id, page, space: "home") }
+        server["open"] = zenTab("open", page, space: "home", pinned: false)
+        server["favorite"] = zenTab("favorite", page, space: nil, essential: true)
+        server["other"] = zenTab("other", page, space: "elsewhere")
+        memory.ids[tabs[3].id] = "p1"
+        var settings = options
+        settings.includeTabs = true
+        settings.known[tabs[1].id] = "p3"
+
+        SidebarSync.match(sidebar, remote: server, memory: &memory, options: settings)
+        XCTAssertEqual(tabs.map { memory.ids[$0.id] }, ["p2", "p3", "p4", "p1", nil, "open", "favorite"])
+    }
+
+    func testFirstSyncMatchesMalformedAddressesOnlyByTheirOriginalText() {
+        var sidebar = tuffSidebar(), memory = SidebarSync.Memory()
+        let tabs = ["https://[broken", "https://[other", ""].map { SidebarSnapshot.Tab(id: UUID(), url: $0, title: "") }
+        sidebar.spaces[0].pinned = tabs.map(SidebarSnapshot.Item.tab)
+        let server = [
+            "home": record("home", "space", ["name": "Home"]),
+            "raw": zenTab("raw", tabs[0].url, space: "home"),
+            "different": zenTab("different", "https://[other#fragment", space: "home"),
+            "fragment": zenTab("fragment", "#fragment", space: "home"),
+        ]
+        SidebarSync.match(sidebar, remote: server, memory: &memory, options: options)
+        XCTAssertEqual(tabs.map { memory.ids[$0.id] }, ["raw", nil, nil])
+    }
+
     func testFirstSyncWithZenMergesBothSidebars() throws {
         var sidebar = tuffSidebar(), server = zenServer(), memory = SidebarSync.Memory()
         let tuffHome = sidebar.spaces[0]

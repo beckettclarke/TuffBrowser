@@ -431,20 +431,43 @@ enum SidebarSync {
             return profileOfContainer[guid]
         }
 
-        func matchTabs(_ list: [SidebarSnapshot.Tab], _ candidates: [(String, [String: Any])]) {
-            for tab in list {
-                _ = claim(tab.id, candidates.filter { string($0.1["url"]).map { samePage($0, tab.url) } == true }.map(\.0))
+        enum Page: Hashable {
+            case parsed(String), raw(String)
+
+            init(_ address: String) {
+                if let url = URL(string: address) { self = .parsed(url.pageKey) }
+                else { self = .raw(address) }
             }
         }
-        func matchItems(_ items: [SidebarSnapshot.Item], sid: String, pinned: [(String, [String: Any])]) {
-            for item in items {
+        func matchItems(_ items: some Sequence<SidebarSnapshot.Item>, sid: String? = nil, candidates: [(String, [String: Any])]) {
+            // All folders in a space draw from the same pins. Only index a group if there's
+            // a local tab to pair, and pop the lowest untaken record ID for each duplicate.
+            var pages: [Page: [String]]?
+            func index() -> [Page: [String]] {
+                var ids: [Page: [String]] = [:]
+                for (id, tab) in candidates {
+                    guard let url = string(tab["url"]) else { continue }
+                    ids[Page(url), default: []].append(id)
+                }
+                return ids.mapValues { $0.sorted(by: >) }
+            }
+            func visit(_ item: SidebarSnapshot.Item) {
                 switch item {
-                case .tab(let t): matchTabs([t], pinned)
+                case .tab(let tab):
+                    guard memory.ids[tab.id] == nil, !candidates.isEmpty else { return }
+                    if pages == nil { pages = index() }
+                    let page = Page(tab.url)
+                    while let id = pages?[page]?.popLast() {
+                        guard taken.insert(id).inserted else { continue }
+                        memory.ids[tab.id] = id
+                        break
+                    }
                 case .folder(let folder):
                     _ = claim(folder.id, folders.filter { string($0.1["workspaceUuid"]) == sid && sameName($0.1["name"], folder.name) }.map(\.0))
-                    matchItems(folder.items, sid: sid, pinned: pinned)
+                    folder.items.forEach(visit)
                 }
             }
+            items.forEach(visit)
         }
         // The space a new Tuff starts with stands for the account's first, rather than being one more there.
         if sidebar.spaces.count == 1, let start = sidebar.spaces.first, memory.ids[start.id] == nil, start.pinned.isEmpty,
@@ -458,13 +481,15 @@ enum SidebarSync {
         for space in sidebar.spaces {
             guard let sid = claim(space.id, spaces.filter { sameName($0.1["name"], space.name) && profile(ofContainer: $0.1["containerGuid"]) == space.profile }.map(\.0)) else { continue }
             let pinned = tabs.filter { string($0.1["workspaceUuid"]) == sid && $0.1["essential"] as? Bool != true && $0.1["pinned"] as? Bool != false }
-            matchItems(space.pinned, sid: sid, pinned: pinned)
+            matchItems(space.pinned, sid: sid, candidates: pinned)
             if options.includeTabs {
-                matchTabs(space.tabs, tabs.filter { string($0.1["workspaceUuid"]) == sid && $0.1["pinned"] as? Bool == false })
+                let open = tabs.filter { string($0.1["workspaceUuid"]) == sid && $0.1["pinned"] as? Bool == false }
+                matchItems(space.tabs.lazy.map(SidebarSnapshot.Item.tab), candidates: open)
             }
         }
         for profile in sidebar.profiles {
-            matchTabs(profile.favorites, tabs.filter { $0.1["essential"] as? Bool == true && Self.profile(of: $0.1, profileOfContainer, options) == profile.id })
+            let favorites = tabs.filter { $0.1["essential"] as? Bool == true && Self.profile(of: $0.1, profileOfContainer, options) == profile.id }
+            matchItems(profile.favorites.lazy.map(SidebarSnapshot.Item.tab), candidates: favorites)
         }
     }
 
