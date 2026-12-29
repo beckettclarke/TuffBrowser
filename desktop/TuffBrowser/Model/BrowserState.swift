@@ -2886,12 +2886,15 @@ final class BrowserState {
         let hours = settings.tabs.closeIdleAfterHours
         guard hours > 0 else { return }
         let cutoff = Date().addingTimeInterval(-Double(hours) * 3600)
+        // In the unified area a pin still has its home page, but lives among regular tabs.
         let stale = spaces.flatMap(\.tabs).filter { tab in
-            !isOnScreen(tab) && !spaces.contains(where: { $0.split?.contains(tab.id) == true }) && tab.lastActive < cutoff && !tab.isBusy
+            tab.homeURL == nil && tab.lastActive < cutoff && !isOnScreen(tab) && !tab.isBusy
+                && !spaces.contains(where: { $0.split?.contains(tab.id) == true })
         }
         for tab in stale {
             tab.checkUnsavedInput { [weak self, weak tab] unsaved in
-                guard let self, let tab, unsaved == .none, !self.isOnScreen(tab), !tab.isBusy, tab.lastActive < cutoff else { return }
+                guard let self, let tab, unsaved == .none, tab.homeURL == nil,
+                      !self.isOnScreen(tab), !tab.isBusy, tab.lastActive < cutoff else { return }
                 self.archive(tab)
                 self.close(tab, force: true, recordClosed: false)
             }

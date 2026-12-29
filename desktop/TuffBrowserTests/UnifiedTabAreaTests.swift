@@ -64,6 +64,24 @@ final class UnifiedTabAreaTests: XCTestCase {
         XCTAssertEqual(browser.section(of: regularA), .tabs)
     }
 
+    func testIdleCleanupLeavesUnifiedPinsAlone() {
+        let savedTabs = AppSettings.shared.tabs
+        defer { AppSettings.shared.tabs = savedTabs }
+        AppSettings.shared.tabs.unifiedTabArea = true
+        AppSettings.shared.tabs.closeIdleAfterHours = 24
+        let browser = BrowserState.makeIncognito()
+        defer { browser.tearDownAll() }
+        let url = URL(string: "https://mail.example/")
+        let pin = Tab(url: url, homeURL: url), regular = Tab(url: url)
+        for tab in [pin, regular] {
+            tab.browser = browser
+            tab.lastActive = .distantPast
+        }
+        browser.currentSpace.tabs = [pin, regular]
+        browser.sleepIdleTabs()
+        XCTAssertEqual(browser.currentSpace.tabs.map(\.id), [pin.id])
+    }
+
     func testReopeningAPinClosedInUnifiedModeKeepsItsHomePage() {
         let savedTabs = AppSettings.shared.tabs
         defer { AppSettings.shared.tabs = savedTabs }
