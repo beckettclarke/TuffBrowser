@@ -124,6 +124,10 @@ impl App {
             self.reply(tag, id, Err("Unknown page command.".into()));
             return;
         }
+        if name == "downloads" {
+            body["isPrivate"] = json!(private);
+            body["profile"] = json!(profile_name(&profile));
+        }
         if !confirmed {
             let card = match cmd.as_str() {
                 "history.clear" | "history.deleteRange" | "history.deleteHost" => Some(
@@ -157,8 +161,6 @@ impl App {
         }
         match cmd.as_str() {
             _ if name == "downloads" => {
-                body["isPrivate"] = json!(private);
-                body["profile"] = json!(profile_name(&profile));
                 if let Some(work) = self.downloads.background(&body) {
                     self.worker(work, move |a, result| a.reply(tag, id, result));
                 } else {

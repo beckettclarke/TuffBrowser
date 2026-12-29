@@ -207,7 +207,7 @@ impl App {
         };
         if let Some(card) = self
             .downloads
-            .offer_confirmation(&json!({"cmd":"dl.add","text":address}))
+            .offer_confirmation(&json!({"cmd":"dl.add","text":address,"isPrivate":private}))
         {
             self.prompt(k, card, move |a, ok, _| {
                 if ok {

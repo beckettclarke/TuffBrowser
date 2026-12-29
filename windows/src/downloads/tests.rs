@@ -113,6 +113,10 @@ fn torrent_opt_in_private_boundaries_and_picker_paths() {
     let mut d = manager(&dir);
     let offer = json!({"cmd":"dl.add","text":"ab".repeat(20)});
     assert!(d.offer_confirmation(&offer).is_some());
+    for mut request in [offer.clone(), json!({"cmd":"dl.openTorrent"})] {
+        request["isPrivate"] = json!(true);
+        assert!(d.offer_confirmation(&request).is_none());
+    }
     assert!(
         d.offer_confirmation(&json!({"cmd":"dl.add","text":"https://example.com/abc"}))
             .is_none()
