@@ -549,7 +549,7 @@ impl Browser {
         true
     }
 
-    fn close_duplicates(&mut self) -> bool {
+    pub fn duplicate_tabs(&self) -> List {
         let visible = self.visible();
         let open: HashSet<_> = self.flat(&self.space().tabs).into_iter().collect();
         let mut groups: HashMap<String, List> = HashMap::new();
@@ -581,20 +581,15 @@ impl Browser {
                         Some(*id) != keep
                             && open.contains(*id)
                             && !visible.contains(id)
-                            && !self.tabs[*id].page.playing
-                            && !self.tabs[*id].page.unsaved
+                            && !self.tabs[*id].page.busy()
                     })
                     .cloned(),
             );
         }
-        for id in self
-            .order(self.current)
-            .iter()
-            .filter(|id| close.contains(*id))
-        {
-            self.close(id, false, true, false);
-        }
-        !close.is_empty()
+        self.order(self.current)
+            .into_iter()
+            .filter(|id| close.contains(id))
+            .collect()
     }
 
     fn split_action(&mut self, cmd: &str, id: &str, args: &Value) -> bool {
@@ -760,7 +755,20 @@ impl Browser {
                 }
                 true
             }
-            "closeDuplicates" => self.close_duplicates(),
+            "closeDuplicates" => {
+                // The host may still be checking other tabs for unsaved edits.
+                // Recompute eligibility in case a checked tab is now visible.
+                let checked = args
+                    .get("checked")
+                    .map(|v| ids(v).into_iter().collect::<HashSet<_>>());
+                let mut changed = false;
+                for tab in self.duplicate_tabs() {
+                    if checked.as_ref().is_none_or(|set| set.contains(&tab)) {
+                        changed |= self.close(&tab, false, true, false);
+                    }
+                }
+                changed
+            }
             "reopen" | "reopenTab" | "reopenClosedTab" | "reopenArchived" => {
                 self.reopen(target.as_deref(), cmd == "reopenArchived")
             }

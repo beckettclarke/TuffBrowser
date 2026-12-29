@@ -687,11 +687,46 @@ impl App {
         self.model(k, "update", &update);
     }
 
+    pub(super) fn close_duplicates(&mut self, k: usize) {
+        let w = &self.windows[&k];
+        let mut checked = Vec::new();
+        for id in w.browser.duplicate_tabs() {
+            let Some(view) = w.pages.get(&id) else {
+                checked.push(id);
+                continue;
+            };
+            if view.viewer.dirty() || view.navigating || self.downloads.needs(&view.web) {
+                continue;
+            }
+            if view.kind != Kind::Site {
+                checked.push(id);
+                continue;
+            }
+            let tag = view.tag;
+            self.sites.when_unedited(&view.web, move || {
+                defer(move |app| {
+                    if let Some(view) = app.windows.get(&k).and_then(|w| w.pages.get(&id))
+                        && view.tag == tag
+                        && !view.navigating
+                        && !app.downloads.needs(&view.web)
+                    {
+                        app.model(k, "closeDuplicates", &json!({"checked":[id]}));
+                    }
+                });
+            });
+        }
+        if !checked.is_empty() {
+            self.model(k, "closeDuplicates", &json!({"checked":checked}));
+        }
+    }
+
     pub(super) fn housekeeping(&mut self) {
         for w in self.windows.values_mut() {
             let archive = w.browser.tabs_to_archive();
             let mut candidates = w.browser.tabs_to_unload();
             candidates.extend(archive.iter().cloned());
+            candidates.sort_unstable();
+            candidates.dedup();
             for id in candidates {
                 if let Some(v) = w.pages.get(&id) {
                     if v.kind != Kind::Site
@@ -705,20 +740,8 @@ impl App {
                         continue;
                     }
                     let tag = v.tag;
-                    let check = "!document.querySelector('textarea, [contenteditable=true]') && !Array.from(document.forms).some(f=>Array.from(f.elements).some(e=>e.value && e.value!==e.defaultValue))";
-                    unsafe {
-                        let _ = v.web.ExecuteScript(
-                            &HSTRING::from(check),
-                            &webview2_com::ExecuteScriptCompletedHandler::create(Box::new(
-                                move |status, result| {
-                                    if status.is_ok() && result == "true" {
-                                        defer(move |a| a.sleep(tag));
-                                    }
-                                    Ok(())
-                                },
-                            )),
-                        );
-                    }
+                    self.sites
+                        .when_unedited(&v.web, move || defer(move |a| a.sleep(tag)));
                 } else if archive.contains(&id) {
                     w.browser.action("archive", &json!({"id":id}));
                     w.dirty = true;
@@ -732,7 +755,7 @@ impl App {
             && let Some(id) = w
                 .pages
                 .iter()
-                .find(|(_, p)| p.tag == tag)
+                .find(|(_, p)| p.tag == tag && !p.navigating && !self.downloads.needs(&p.web))
                 .map(|(id, _)| id.clone())
         {
             let archive = w.browser.tabs_to_archive().contains(&id);

@@ -597,6 +597,7 @@ impl App {
                     let _ = self.window(browser, false, None);
                 }
             }
+            "closeDuplicates" => self.close_duplicates(k),
             "close" | "closeTab" | "remove" | "closeWindow" | "quit" => self.close_request(k, cmd, &id, false),
             "allToFront" => {
                 for w in self.windows.values() {

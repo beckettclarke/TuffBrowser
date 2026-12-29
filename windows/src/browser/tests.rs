@@ -548,6 +548,23 @@ fn archive_and_unload_skip_busy_pages_and_visible_panes() {
 }
 
 #[test]
+fn duplicate_checks_close_only_cleared_tabs_that_are_still_safe() {
+    let mut b = bottom();
+    let first = open(&mut b, "same");
+    let edited = open(&mut b, "same");
+    let last = open(&mut b, "same");
+    assert_eq!(b.duplicate_tabs(), [first.clone(), edited.clone()]);
+    action(&mut b, "select", json!({"id":first}));
+    assert!(!b.action("closeDuplicates", &json!({"checked":[first]})));
+    action(&mut b, "update", json!({"id":edited,"unsaved":true}));
+    assert_eq!(b.duplicate_tabs(), std::slice::from_ref(&last));
+    action(&mut b, "closeDuplicates", json!({"checked":[edited,last]}));
+    assert_eq!(b.selected(), Some(first));
+    assert!(b.tabs.contains_key(&edited));
+    assert!(!b.tabs.contains_key(&last));
+}
+
+#[test]
 fn duplicates_preserve_app_routes_playing_tabs_and_the_visible_one() {
     let mut b = bottom();
     open(&mut b, "same");

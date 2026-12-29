@@ -7,10 +7,11 @@ use webview2_com::{
     CallDevToolsProtocolMethodCompletedHandler, ContentLoadingEventHandler,
     DOMContentLoadedEventHandler, ExecuteScriptCompletedHandler,
     FrameChildFrameCreatedEventHandler, FrameCreatedEventHandler,
-    FrameDOMContentLoadedEventHandler, FrameNavigationStartingEventHandler,
-    LaunchingExternalUriSchemeEventHandler, Microsoft::Web::WebView2::Win32::*,
-    PermissionRequestedEventHandler, ScriptDialogOpeningEventHandler, SourceChangedEventHandler,
-    WebResourceRequestedEventHandler, take_pwstr,
+    FrameDOMContentLoadedEventHandler, FrameDestroyedEventHandler,
+    FrameNavigationStartingEventHandler, LaunchingExternalUriSchemeEventHandler,
+    Microsoft::Web::WebView2::Win32::*, PermissionRequestedEventHandler,
+    ScriptDialogOpeningEventHandler, SourceChangedEventHandler, WebResourceRequestedEventHandler,
+    take_pwstr,
 };
 use windows::core::{HSTRING, Interface, PWSTR, Result, w};
 
@@ -24,6 +25,7 @@ pub(super) struct Page {
     web: ICoreWebView2,
     private: bool,
     document: Cell<u64>,
+    frames: RefCell<BTreeMap<usize, ICoreWebView2Frame2>>,
     dialogs: Cell<u32>,
     blocked: Cell<bool>,
     modded: Cell<bool>,
@@ -66,6 +68,7 @@ impl Sites {
             web: web.clone(),
             private,
             document: Cell::default(),
+            frames: RefCell::default(),
             dialogs: Cell::default(),
             blocked: Cell::default(),
             modded: Cell::default(),
@@ -162,10 +165,11 @@ impl Sites {
                 &mut token,
             )?;
             let sites = self.clone();
+            let owner = Rc::downgrade(&page);
             web.cast::<ICoreWebView2_4>()?.add_FrameCreated(
                 &FrameCreatedEventHandler::create(Box::new(move |_, args| {
-                    if let Some(args) = args {
-                        sites.frame(&args.Frame()?)?;
+                    if let (Some(args), Some(page)) = (args, owner.upgrade()) {
+                        sites.frame(&page, &args.Frame()?)?;
                     }
                     Ok(())
                 })),
@@ -179,16 +183,28 @@ impl Sites {
         Ok(())
     }
 
-    fn frame(&self, frame: &ICoreWebView2Frame) -> Result<()> {
+    fn frame(&self, page: &Rc<Page>, frame: &ICoreWebView2Frame) -> Result<()> {
         let mut token = 0;
         let url = Rc::new(RefCell::new(String::new()));
         unsafe {
+            let key = frame.as_raw() as usize;
+            let owner = Rc::downgrade(page);
+            frame.add_Destroyed(
+                &FrameDestroyedEventHandler::create(Box::new(move |_, _| {
+                    if let Some(page) = owner.upgrade() {
+                        page.frames.borrow_mut().remove(&key);
+                    }
+                    Ok(())
+                })),
+                &mut token,
+            )?;
             if let Ok(frame) = frame.cast::<ICoreWebView2Frame7>() {
                 let sites = self.clone();
+                let owner = Rc::downgrade(page);
                 frame.add_FrameCreated(
                     &FrameChildFrameCreatedEventHandler::create(Box::new(move |_, args| {
-                        if let Some(args) = args {
-                            sites.frame(&args.Frame()?)?;
+                        if let (Some(args), Some(page)) = (args, owner.upgrade()) {
+                            sites.frame(&page, &args.Frame()?)?;
                         }
                         Ok(())
                     })),
@@ -196,6 +212,7 @@ impl Sites {
                 )?;
             }
             let frame = frame.cast::<ICoreWebView2Frame2>()?;
+            page.frames.borrow_mut().insert(key, frame.clone());
             let dest = url.clone();
             frame.add_NavigationStarting(
                 &FrameNavigationStartingEventHandler::create(Box::new(move |_, args| {
@@ -221,6 +238,52 @@ impl Sites {
                 })),
                 &mut token,
             )
+        }
+    }
+
+    /// Only a boolean leaves each document. An error, a navigation or a slow
+    /// frame keeps the tab open. Nothing runs while the user is typing.
+    pub fn when_unedited(&self, web: &ICoreWebView2, ready: impl FnOnce() + 'static) {
+        let Some(page) = self
+            .0
+            .pages
+            .borrow()
+            .iter()
+            .filter_map(|p| p.upgrade())
+            .find(|p| p.web == *web)
+        else {
+            return;
+        };
+        let document = page.document.get();
+        let frames: Vec<_> = page.frames.borrow().values().cloned().collect();
+        let remaining = Rc::new(Cell::new(frames.len() + 1));
+        let ready = Rc::new(RefCell::new(Some(ready)));
+        let start = std::time::Instant::now();
+        let complete = || {
+            let remaining = remaining.clone();
+            let ready = ready.clone();
+            let owner = Rc::downgrade(&page);
+            ExecuteScriptCompletedHandler::create(Box::new(move |status, result| {
+                if status.is_ok() && result == "true" {
+                    remaining.set(remaining.get() - 1);
+                    if remaining.get() == 0
+                        && start.elapsed().as_secs() < 2
+                        && let Some(page) = owner.upgrade()
+                        && page.document.get() == document
+                        && let Some(done) = ready.take()
+                    {
+                        done();
+                    }
+                }
+                Ok(())
+            }))
+        };
+        let check = HSTRING::from(include_str!("unedited.js"));
+        unsafe {
+            let _ = web.ExecuteScript(&check, &complete());
+            for frame in frames {
+                let _ = frame.ExecuteScript(&check, &complete());
+            }
         }
     }
 }
