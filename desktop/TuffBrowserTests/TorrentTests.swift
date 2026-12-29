@@ -503,6 +503,7 @@ final class TorrentTests: XCTestCase {
             XCTAssertEqual(t.leftBytes, 12_288)
             return t
         }
+        let storage = try XCTUnwrap(engineQueue.sync { torrent.storage })
         for (i, left) in [Int64(12_288), 4_096, 0].enumerated() {
             var block = Data()
             block.put32(UInt32(i))
@@ -519,8 +520,12 @@ final class TorrentTests: XCTestCase {
                 XCTAssertEqual(torrent.isComplete, left == 0)
                 XCTAssertEqual(torrent.summary()["done"] as? Int64, 12_288 - left)
             }
+            session.disk.queue.sync {
+                // The next missing piece only matters if it belongs to the same file.
+                XCTAssertTrue(storage.whole.contains(0))
+                XCTAssertEqual(storage.whole.contains(2), i == 2)
+            }
         }
-        session.disk.queue.sync {}
     }
 
     func testDownloadsPageGetsOnlyTheFilesThatChanged() throws {

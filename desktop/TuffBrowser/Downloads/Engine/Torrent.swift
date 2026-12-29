@@ -161,8 +161,10 @@ final class Torrent {
         }
     }
 
-    private func fileComplete(_ i: Int) -> Bool {
+    private func fileComplete(_ i: Int, after piece: Int? = nil) -> Bool {
         guard let info, let range = info.pieces(ofFile: i) else { return true }
+        // Sequential downloads would rescan the entire growing prefix after every piece.
+        if let piece, piece < range.upperBound, !have[piece + 1] { return false }
         return range.allSatisfy { have[$0] }
     }
 
@@ -1234,7 +1236,7 @@ final class Torrent {
                 if !(peer.have?[piece] ?? false) && !(superSeeding && isComplete) { peer.sendHave(piece) }
                 if peer.amInterested { updateInterest(peer) }
             }
-            info.forEachFile(touching: piece) { finishFileIfDone($0) }
+            info.forEachFile(touching: piece) { finishFileIfDone($0, after: piece) }
         } else {
             wasted += Int64(info.pieceSize(piece))
             let contributors = Set(progress.from.values)
@@ -1255,8 +1257,8 @@ final class Torrent {
         session.log("banned \(ip) for sending bad data", self)
     }
 
-    private func finishFileIfDone(_ i: Int) {
-        guard let storage, let info, !info.files[i].isPad, fileComplete(i) else { return }
+    private func finishFileIfDone(_ i: Int, after piece: Int? = nil) {
+        guard let storage, let info, !info.files[i].isPad, fileComplete(i, after: piece) else { return }
         session.disk.queue.async { storage.finish(file: i) }
     }
 
