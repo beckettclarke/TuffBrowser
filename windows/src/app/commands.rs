@@ -260,8 +260,10 @@ impl App {
                 app.toast(k, "Tuff can’t open this address.");
                 return;
             }
-            if cmd == "go" && target.is_some() {
-                app.model(k, "navigate", &json!({"id":target,"url":url}));
+            if cmd == "go"
+                && let Some(id) = target
+            {
+                app.replace_page(k, id, "navigate", Some(url));
             } else if cmd == "split" {
                 app.model(k, "split", &json!({"url":url}));
             } else {
@@ -277,6 +279,49 @@ impl App {
                 move || Ok(json!(pages::resolve(&core, &settings, &input))),
                 go,
             );
+        }
+    }
+
+    // Closing a controller bypasses the editor's beforeunload handler. Check
+    // the original view again when the user answers, even if focus moved.
+    fn replace_page(&mut self, k: usize, id: String, cmd: &'static str, url: Option<String>) {
+        let Some(w) = self.windows.get(&k) else {
+            return;
+        };
+        let dirty = w.pages.get(&id).filter(|v| v.viewer.dirty());
+        if let Some(view) = dirty {
+            let tab = w.tab(&id).unwrap_or_default();
+            if (cmd == "back" && tab["canGoBack"] != true)
+                || (cmd == "forward" && tab["canGoForward"] != true)
+                || url.as_ref() == Some(&view.address)
+            {
+                return;
+            }
+        }
+        let replace = move |app: &mut App| {
+            let reload = cmd == "reload";
+            if !reload && !app.model(k, cmd, &json!({"id":id,"url":url})) {
+                return;
+            }
+            // Traversal outside the live list needs a new view. Navigating
+            // the old one would append a visit and erase Forward.
+            if cmd != "navigate"
+                && let Some(w) = app.windows.get_mut(&k)
+            {
+                w.unload(&id, &app.downloads, &mut app.retired);
+                w.dirty = true;
+            }
+        };
+        if let Some(view) = dirty {
+            let tag = view.tag;
+            let card = json!({"title":"Discard unsaved changes?", "message":"Leaving the editor will discard your changes.", "confirm":"Discard", "destructive":true});
+            self.prompt(k, card, move |app, ok, _| {
+                if ok && app.view(tag).is_some() {
+                    replace(app);
+                }
+            });
+        } else {
+            replace(self);
         }
     }
 
@@ -759,14 +804,12 @@ impl App {
             "back" | "forward" => {
                 let back = cmd == "back";
                 let entry = w.browser.adjacent_entry(&id, back);
-                if !w.pages.get_mut(&id).is_some_and(|v| v.traverse(back, entry))
-                    && self.model(k, cmd, &json!({"id":id}))
-                    && let Some(w) = self.windows.get_mut(&k)
-                {
-                    // This entry is outside WebView2's live list. Navigating the
-                    // old view would append it as a new visit and erase Forward.
-                    w.unload(&id, &self.downloads, &mut self.retired);
+                if !w.pages.get_mut(&id).is_some_and(|v| v.traverse(back, entry)) {
+                    self.replace_page(k, id, if back { "back" } else { "forward" }, None);
                 }
+            }
+            "reload" | "reloadHard" if w.pages.get(&id).is_some_and(|v| v.kind == Kind::File) => {
+                self.replace_page(k, id, "reload", None);
             }
             "reload" | "reloadHard" if w.failed.remove(&id).is_some() => w.dirty = true,
             "stop" | "reload" | "reloadHard" | "devTools" | "zoomReset" | "zoomIn" | "zoomOut" | "findText" | "print" | "savePage" | "reader" | "translate" | "zap" | "screenshot" | "screenshotVisible" | "screenshotArea" | "pictureInPicture" | "mediaPlayPause" | "mediaNext" | "mediaPrevious" => {
