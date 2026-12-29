@@ -28,7 +28,9 @@ public sealed partial class Extensions
     private readonly Dictionary<string, ImageSource?> _icons = [];
     private readonly List<ExtensionRecord> _records;
     private DateTime _checked;
-    private bool _busy;
+    /// <summary>One is added, or all are updated, at a time.</summary>
+    private readonly SemaphoreSlim _one = new(1, 1);
+    private readonly HashSet<string> _adding = [];
 
     public IReadOnlyList<ExtensionRecord> All => _records;
     public ExtensionRecord? Find(string id) => _records.FirstOrDefault(r => r.Id == id);
@@ -174,11 +176,12 @@ public sealed partial class Extensions
 
     public async Task AddFromStore(ExtensionSource source, string id, MainWindow window)
     {
-        if (_busy) return;
-        _busy = true;
+        // It was clicked twice.
+        if (!_adding.Add(id)) return;
+        window.Toast("arrow.down.to.line", "Getting the extension…");
+        await _one.WaitAsync();
         try
         {
-            window.Toast("arrow.down.to.line", "Getting the extension…");
             if (source == ExtensionSource.Firefox) { await AddFromFirefox(id, window); return; }
             var data = await Fetch(ExtensionStores.Download(source, id, Chromium, IsArm));
             await Add(folder => ExtensionPackage.Signed(data, id).Unpack(folder), id, source, null, window);
@@ -190,7 +193,7 @@ public sealed partial class Extensions
         }
         catch (TaskCanceledException) { window.Toast("exclamationmark.triangle", "The store took too long to answer"); }
         catch (Exception e) when (e is ExtensionException or IOException or UnauthorizedAccessException or JsonException) { window.Toast("exclamationmark.triangle", e.Message); }
-        finally { _busy = false; }
+        finally { _one.Release(); _adding.Remove(id); }
     }
 
     /// <summary>The ones from a Mac's backup that aren't here, from their stores.</summary>
@@ -204,6 +207,7 @@ public sealed partial class Extensions
     /// <summary>A file the user chose, or a folder with an extension they're making.</summary>
     public async Task AddLocal(string path, MainWindow window)
     {
+        await _one.WaitAsync();
         try
         {
             var known = _records.FirstOrDefault(r => r.Source == ExtensionSource.Unpacked && string.Equals(r.Path, path, StringComparison.OrdinalIgnoreCase));
@@ -217,6 +221,7 @@ public sealed partial class Extensions
             await Add(Unpack, null, ExtensionSource.Unpacked, path, window);
         }
         catch (Exception e) when (e is ExtensionException or IOException or UnauthorizedAccessException or FormatException) { window.Toast("exclamationmark.triangle", e.Message); }
+        finally { _one.Release(); }
     }
 
     /// <summary>Chromium names an extension after its key. One that has none gets one, and keeps it.</summary>
@@ -360,8 +365,9 @@ public sealed partial class Extensions
     /// <summary>Fetches newer versions. One that asks for more than the user agreed to waits until they add it again.</summary>
     public async Task<int> Refresh(bool force = false, ExtensionRecord? only = null)
     {
-        if (_busy || !force && (!App.Settings.Current.General.AutoUpdateExtensions || DateTime.UtcNow - _checked < s_refresh)) return 0;
-        (_busy, _checked) = (true, DateTime.UtcNow);
+        if (!force && (!App.Settings.Current.General.AutoUpdateExtensions || DateTime.UtcNow - _checked < s_refresh)) return 0;
+        if (force) await _one.WaitAsync(); else if (!_one.Wait(0)) return 0;
+        _checked = DateTime.UtcNow;
         var count = 0;
         try
         {
@@ -399,7 +405,7 @@ public sealed partial class Extensions
                 finally { try { if (Directory.Exists(folder)) Directory.Delete(folder, true); } catch (Exception e) when (e is IOException or UnauthorizedAccessException) { } }
             }
         }
-        finally { _busy = false; }
+        finally { _one.Release(); }
         if (count > 0) Changed?.Invoke();
         return count;
     }
