@@ -129,17 +129,24 @@ public sealed class Browser
         return at;
     }
 
+    /// <summary>The tabs on screen were looked at till now, all panes of a split. The selected one counts as the last, for whatever goes by that.</summary>
+    private void Looked()
+    {
+        var now = DateTimeOffset.UtcNow;
+        var selected = SelectedTab;
+        foreach (var tab in VisibleTabs) tab.LastActive = tab == selected ? now : now.AddMilliseconds(-1);
+    }
+
     public void Select(Tab tab)
     {
         var previous = SelectedTab;
+        Looked();
         if (SpaceOf(tab) is { } owner && owner != CurrentSpace) CurrentIndex = Spaces.IndexOf(owner);
         else if (Profiles.FirstOrDefault(p => p.Favorites.Contains(tab)) is { } profile && profile.Id != CurrentSpace.ProfileId
                  && Spaces.FindIndex(s => s.ProfileId == profile.Id) is >= 0 and var index) CurrentIndex = index;
         ClearMarks();
         _markedFrom = tab;
-        var now = DateTimeOffset.UtcNow;
-        if (previous is not null) previous.LastActive = now;
-        tab.LastActive = now;
+        tab.LastActive = DateTimeOffset.UtcNow;
         CurrentSpace.SelectedId = tab.Id;
         SelectionChanged?.Invoke(previous);
     }
@@ -595,7 +602,7 @@ public sealed class Browser
     {
         if (index < 0 || index >= Spaces.Count || index == CurrentIndex) return;
         var previous = SelectedTab;
-        if (previous is not null) previous.LastActive = DateTimeOffset.UtcNow;
+        Looked();
         _marked.Clear();
         CurrentIndex = index;
         if (SelectedTab is { } tab) tab.LastActive = DateTimeOffset.UtcNow;
@@ -705,6 +712,7 @@ public sealed class Browser
     public bool SplitWith(Tab other)
     {
         if (!CanSplitWith(other)) return false;
+        Looked();
         var selected = SelectedTab!;
         var split = VisibleSplit ?? Split.Of(selected.Id);
         var at = split.Tabs.IndexOf(selected.Id) + 1;
@@ -720,6 +728,7 @@ public sealed class Browser
     public void Pair(Tab dragged, Tab target)
     {
         if (!CanPair(dragged, target)) return;
+        Looked();
         CurrentSpace.Split = Split.Of(target.Id, dragged.Id);
         Notify();
         Select(dragged);
@@ -733,6 +742,7 @@ public sealed class Browser
     public void Place(Tab tab, int pane)
     {
         if (!CanPlace(tab)) return;
+        Looked();
         if (VisibleSplit is { } split)
         {
             pane = Math.Clamp(pane, 0, split.Tabs.Count - 1);
@@ -752,6 +762,7 @@ public sealed class Browser
     public void CloseSplit()
     {
         if (CurrentSpace.Split is null) return;
+        Looked();
         CurrentSpace.Split = null;
         Notify();
         SelectionChanged?.Invoke(SelectedTab);
@@ -760,6 +771,7 @@ public sealed class Browser
     public void LeaveSplit(Tab tab)
     {
         var selected = SelectedTab;
+        Looked();
         if (selected == tab && Partner(CurrentSpace, tab) is { } partner) CurrentSpace.SelectedId = partner.Id;
         RemoveFromSplits(tab);
         Notify();

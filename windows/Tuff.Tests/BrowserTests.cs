@@ -211,6 +211,30 @@ public class BrowserTests
     }
 
     [Fact]
+    public void EveryPaneWasLookedAtTillItWasLeft()
+    {
+        var a = Open("a"); var b = Open("b"); var c = Open("c");
+        _browser.Pair(a, b);
+        _settings.General.SleepAfterMinutes = 30;
+        // An hour side by side, and then each way of leaving.
+        void Check(Action leave, params Tab[] left)
+        {
+            foreach (var tab in new[] { a, b, c }) (tab.IsAwake, tab.LastActive) = (true, DateTimeOffset.UtcNow.AddHours(-1));
+            leave();
+            foreach (var tab in left) Assert.DoesNotContain(tab, _browser.TabsToUnload(DateTimeOffset.UtcNow));
+        }
+        Check(() => _browser.Select(c), a, b);
+        _browser.Select(a);
+        Check(() => _browser.AddSpace(), a, b);
+        _browser.Select(a);
+        Check(() => _browser.LeaveSplit(b), b);
+        _browser.Pair(a, b);
+        Check(() => _browser.Place(c, 0), a);
+        _browser.Pair(a, b);
+        Check(_browser.CloseSplit, a, b);
+    }
+
+    [Fact]
     public void UnloadingWaitsLongerForAChangedEditor()
     {
         var a = Open("a"); Open("b");
