@@ -706,18 +706,23 @@ struct LoadingSpinner: View {
     @Environment(\.accent) private var accent
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     var size: CGFloat = 16
+    /// For standing in for a progress ring: a line of this width, right at the edge of `size`.
+    var lineWidth: CGFloat?
 
     private struct Representable: NSViewRepresentable {
         let tint: NSColor
         let reduceMotion: Bool
         let size: CGFloat
+        let lineWidth: CGFloat?
 
         final class SpinnerView: NSView {
             private let ring = CAShapeLayer()
             private let gradient = CAGradientLayer()
             var tint: NSColor = .controlAccentColor { didSet { updateColors() } }
-            var reduceMotion = false { didSet { updateAnimation() } }
+            // Only a real change: starting the spin again on every update would make it stutter.
+            var reduceMotion = false { didSet { if reduceMotion != oldValue { updateAnimation() } } }
             var ringSize: CGFloat = 16 { didSet { needsLayout = true } }
+            var lineWidth: CGFloat? { didSet { needsLayout = true } }
 
             override init(frame frameRect: NSRect) {
                 super.init(frame: frameRect)
@@ -739,8 +744,8 @@ struct LoadingSpinner: View {
 
             override func layout() {
                 super.layout()
-                let inset = ringSize * 0.12
-                let line = max(1.6, ringSize * 0.13)
+                let inset = lineWidth == nil ? ringSize * 0.12 : 0
+                let line = lineWidth ?? max(1.6, ringSize * 0.13)
                 let rect = bounds.insetBy(dx: inset + line / 2, dy: inset + line / 2)
                 gradient.frame = bounds
                 ring.frame = bounds
@@ -777,6 +782,7 @@ struct LoadingSpinner: View {
             view.tint = tint
             view.reduceMotion = reduceMotion
             view.ringSize = size
+            view.lineWidth = lineWidth
             return view
         }
 
@@ -784,11 +790,12 @@ struct LoadingSpinner: View {
             view.tint = tint
             view.reduceMotion = reduceMotion
             view.ringSize = size
+            view.lineWidth = lineWidth
         }
     }
 
     var body: some View {
-        Representable(tint: NSColor(accent), reduceMotion: reduceMotion, size: size)
+        Representable(tint: NSColor(accent), reduceMotion: reduceMotion, size: size, lineWidth: lineWidth)
             .frame(width: size, height: size)
             .allowsHitTesting(false)
     }
@@ -2436,7 +2443,7 @@ struct DownloadsButton: View {
             IconButton(symbol: "arrow.down.to.line", size: 13, weight: .semibold, help: "Downloads") {
                 state.downloadsVisible.toggle()
             }
-            if active {
+            if active, let fraction {
                 Circle()
                     .trim(from: 0, to: max(0.04, fraction))
                     .stroke(accent, style: StrokeStyle(lineWidth: 2, lineCap: .round))
@@ -2444,6 +2451,8 @@ struct DownloadsButton: View {
                     .frame(width: 24, height: 24)
                     .animation(.easeOut(duration: 0.3), value: fraction)
                     .allowsHitTesting(false)
+            } else if active {
+                LoadingSpinner(size: 26, lineWidth: 2)
             }
         }
         .scaleEffect(bounce ? 1.22 : 1)
@@ -2581,10 +2590,16 @@ struct DownloadRow: View {
 
     var body: some View {
         HStack(spacing: 10) {
-            Image(systemName: icon)
-                .font(.system(size: 16))
-                .foregroundStyle(.secondary)
-                .frame(width: 22)
+            Group {
+                if item.state == .running, !item.sizeKnown {
+                    LoadingSpinner(size: 18)
+                } else {
+                    Image(systemName: icon)
+                        .font(.system(size: 16))
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .frame(width: 22)
             VStack(alignment: .leading, spacing: 3) {
                 Text(item.filename)
                     .font(.system(size: 12, weight: .medium))
@@ -2592,15 +2607,12 @@ struct DownloadRow: View {
                     .truncationMode(.middle)
                 switch item.state {
                 case .running:
-                    Group {
-                        if item.totalBytes > 0 {
-                            ProgressView(value: item.fraction)
-                        } else {
-                            ProgressView()  // Unknown size: indeterminate bar.
-                        }
+                    // Without a size there's nothing to measure against: the icon spins instead.
+                    if item.sizeKnown {
+                        ProgressView(value: item.fraction)
+                            .progressViewStyle(.linear)
+                            .controlSize(.small)
                     }
-                    .progressViewStyle(.linear)
-                    .controlSize(.small)
                     HStack(spacing: 6) {
                         Text(DownloadStats.progress(item))
                         Spacer(minLength: 0)

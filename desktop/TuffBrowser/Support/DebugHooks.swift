@@ -2188,8 +2188,8 @@ for (name, sync) in [("mozilla", sync), ("icloud", SyncManager.icloud)] {
                 state.window?.endSheet(sheet, returnCode: .cancel)
             }
         case "downloads":
-            // downloads fake <name> <fraction> — a pretend running download (no transfer behind it),
-            // for looking at the downloads UI; downloads finish — marks the pretend ones finished.
+            // downloads fake <name> <fraction|unknown> — a pretend running download (no transfer behind
+            // it; "unknown": the server didn't say its size), for looking at the downloads UI; downloads finish — marks the pretend ones finished.
             let words = argument.split(separator: " ").map(String.init)
             if words.first == "fake" {
                 let item = DownloadItem(filename: words.count > 1 ? words[1] : "Example.zip")
@@ -2197,6 +2197,10 @@ for (name, sync) in [("mozilla", sync), ("icloud", SyncManager.icloud)] {
                 item.totalBytes = 48_000_000
                 item.fraction = words.count > 2 ? Double(words[2]) ?? 0.4 : 0.4
                 item.bytesReceived = Int64(Double(item.totalBytes) * item.fraction)
+                if words.count > 2, words[2] == "unknown" {
+                    item.totalBytes = -1
+                    item.fraction = 0
+                }
                 item.bytesPerSecond = 3_200_000
                 DownloadManager.shared.items.insert(item, at: 0)
             } else if words.first == "finish" {

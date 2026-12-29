@@ -617,6 +617,8 @@ final class DownloadItem: Identifiable {
     var url: URL?
     var bytesReceived: Int64 = 0
     var totalBytes: Int64 = -1
+    /// False until the server has said how big the file is, which some never do.
+    var sizeKnown: Bool { totalBytes > 0 }
     /// Smoothed transfer rate, sampled once a second while running. `nil` until the first sample.
     var bytesPerSecond: Double?
     /// When bytes started flowing (reset once the destination is chosen), and when it finished.
@@ -691,12 +693,6 @@ final class DownloadManager: NSObject {
 
     var activeCount: Int { items.filter { $0.state == .running }.count }
 
-    var overallFraction: Double {
-        let running = items.filter { $0.state == .running }
-        guard !running.isEmpty else { return 0 }
-        return running.map(\.fraction).reduce(0, +) / Double(running.count)
-    }
-
     /// Combined speed of everything in flight, for the popover header.
     var totalBytesPerSecond: Double? {
         let speeds = items.filter { $0.state == .running }.compactMap(\.bytesPerSecond)
@@ -713,9 +709,10 @@ final class DownloadManager: NSObject {
         items.filter { $0.isPrivate == isPrivate && $0.state == .running }.count
     }
 
-    func overallFraction(isPrivate: Bool) -> Double {
-        let running = items.filter { $0.isPrivate == isPrivate && $0.state == .running }
-        guard !running.isEmpty else { return 0 }
+    /// How far along the running downloads are, of those whose size is known. `nil` when none is.
+    func overallFraction(isPrivate: Bool) -> Double? {
+        let running = items.filter { $0.isPrivate == isPrivate && $0.state == .running && $0.sizeKnown }
+        guard !running.isEmpty else { return nil }
         return running.map(\.fraction).reduce(0, +) / Double(running.count)
     }
 

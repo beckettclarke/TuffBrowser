@@ -161,10 +161,12 @@ private struct DownloadToastCard: View {
     /// Nothing went through: the subtitle is the reason it failed.
     private var failedOnly: Bool { running.isEmpty && finishedCount == 0 }
 
-    /// Everything the card follows, finished ones counting as whole.
-    private var fraction: Double {
-        guard !items.isEmpty else { return 0 }
-        return items.map { $0.state == .running ? $0.fraction : 1 }.reduce(0, +) / Double(items.count)
+    /// Everything the card follows, finished ones counting as whole and those of unknown size left
+    /// out. `nil` when no running one's size is known.
+    private var fraction: Double? {
+        guard running.contains(where: \.sizeKnown) else { return nil }
+        let measured = items.filter { $0.state != .running || $0.sizeKnown }
+        return measured.map { $0.state == .running ? $0.fraction : 1 }.reduce(0, +) / Double(measured.count)
     }
 
     private var title: String {
@@ -180,7 +182,7 @@ private struct DownloadToastCard: View {
                 let rate = DownloadStats.rate(item)
                 let progress = DownloadStats.progress(item)
                 guard !rate.isEmpty else { return [progress] }
-                let percent = item.totalBytes > 0 ? "\(Int(item.fraction * 100))%" : progress
+                let percent = item.sizeKnown ? "\(Int(item.fraction * 100))%" : progress
                 return ["\(progress) · \(rate)", "\(percent) · \(rate)"]
             case .finished: return [DownloadStats.summary(item)]
             case .failed(let reason): return [reason]
@@ -207,12 +209,14 @@ private struct DownloadToastCard: View {
         ZStack {
             Circle()
                 .stroke(.primary.opacity(0.12), lineWidth: 2)
-            if !ended {
+            if !ended, let fraction {
                 Circle()
                     .trim(from: 0, to: max(0.04, fraction))
                     .stroke(accent, style: StrokeStyle(lineWidth: 2, lineCap: .round))
                     .rotationEffect(.degrees(-90))
                     .animation(.easeOut(duration: 0.3), value: fraction)
+            } else if !ended {
+                LoadingSpinner(size: 28, lineWidth: 2)
             }
             Image(systemName: ended ? (failedOnly ? "exclamationmark" : "checkmark") : "arrow.down")
                 .font(.system(size: 11, weight: .bold))

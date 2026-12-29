@@ -111,6 +111,9 @@ enum DownloadsPageTemplate {
   .bar.finished i, .bar.completed i { background: var(--ok); }
   .bar.paused i, .bar.queued i, .bar.stalled i { background: var(--warn); }
   .bar.failed i, .bar.error i { background: var(--danger); }
+  .spin { width: 18px; height: 18px; border-radius: 50%; border: 2px solid var(--field); border-top-color: var(--accent); animation: spin .8s linear infinite; }
+  @keyframes spin { to { transform: rotate(1turn); } }
+  @media (prefers-reduced-motion: reduce) { .spin, .ring .fill.turning { animation: none !important; } }
   .acts { display: flex; gap: 2px; opacity: .55; }
   .row:hover .acts, .row.sel .acts { opacity: 1; }
   .icon-btn { width: 28px; height: 28px; border-radius: 7px; display: grid; place-items: center; color: var(--dim); }
@@ -154,6 +157,7 @@ enum DownloadsPageTemplate {
   .hero-r { display: flex; flex-wrap: wrap; gap: 6px; }
   .pill svg { margin-left: -2px; }
   .ring .track { fill: none; stroke: var(--field); stroke-width: 5; }
+  .ring .fill.turning { transform-origin: 29px 29px; animation: spin .8s linear infinite; }
   .ring .fill { fill: none; stroke: var(--accent); stroke-width: 5; stroke-linecap: round; transition: stroke-dashoffset .5s; }
   .ring.seeding .fill { stroke: var(--seed); } .ring.finished .fill, .ring.completed .fill { stroke: var(--ok); }
   .ring.paused .fill, .ring.queued .fill, .ring.stalled .fill { stroke: var(--warn); } .ring.failed .fill, .ring.error .fill { stroke: var(--danger); }
@@ -405,6 +409,10 @@ enum DownloadsPageTemplate {
   const units = ['B', 'KB', 'MB', 'GB', 'TB'];
   const size = (b) => { if (!(b >= 0)) return '—'; let i = 0; while (b >= 1000 && i < 4) { b /= 1000; i++; } return (i ? b.toFixed(b < 10 ? 2 : b < 100 ? 1 : 0) : Math.round(b)) + ' ' + units[i]; };
   const speed = (b) => size(b || 0) + '/s';
+  // Nothing to measure progress against: the server didn't say the size, or a magnet's details aren't in yet.
+  const unsized = (d) => !(d.size > 0) && (d.kind === 'http' ? d.state !== 'finished' : d.state === 'metadata');
+  const spinning = (d) => unsized(d) && (d.state === 'running' || d.state === 'metadata');
+  const doneOf = (d) => d.size > 0 ? `${size(d.done)} of ${size(d.size)}` : size(d.done);
   const time = (s) => { if (!(s >= 0) || !isFinite(s)) return '∞'; s = Math.round(s); if (s < 60) return s + 's'; if (s < 3600) return Math.floor(s / 60) + 'm ' + (s % 60) + 's'; if (s < 86400) return Math.floor(s / 3600) + 'h ' + Math.floor(s % 3600 / 60) + 'm'; return Math.floor(s / 86400) + 'd ' + Math.floor(s % 86400 / 3600) + 'h'; };
   const date = (ms) => ms ? new Date(ms).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' }) : '—';
   const pct = (p) => (Math.floor((p || 0) * 1000) / 10).toFixed(1) + '%';
@@ -479,13 +487,13 @@ enum DownloadsPageTemplate {
     const bits = [st];
     if (d.kind === 'http') {
       if (d.state === 'running') {
-        bits.push(`${size(d.done)} of ${size(d.size)}`, speed(d.speed));
+        bits.push(doneOf(d), speed(d.speed));
         if (d.eta) bits.push(time(d.eta) + ' left');
         if (d.connections > 1 && adv()) bits.push(d.connections + ' connections');
       } else if (d.state === 'finished') {
         bits.push(size(d.size));
         try { bits.push(new URL(d.url).host); } catch {}
-      } else { bits.push(`${size(d.done)} of ${size(d.size)}`); }
+      } else { bits.push(doneOf(d)); }
     } else if (d.state === 'off') {
       bits.push(`${size(d.done)} of ${size(d.size)}`, 'turn torrents on to carry on');
     } else {
@@ -551,9 +559,9 @@ enum DownloadsPageTemplate {
         row.dataset.id = d.id;
         rowCache.set(d.id, row);
       }
-      const html = `<div class="glyph">${icon(d.kind === 'torrent' ? 'torrent' : d.category, 17)}</div>
+      const html = `<div class="glyph">${spinning(d) ? '<i class="spin"></i>' : icon(d.kind === 'torrent' ? 'torrent' : d.category, 17)}</div>
         <div style="min-width:0"><div class="name" title="${esc(d.name)}">${esc(d.name)}</div><div class="meta">${meta(d)}</div>
-        ${d.state === 'finished' || d.state === 'completed' ? '' : `<div class="bar ${d.state}"><i style="width:${Math.max(0, Math.min(100, (d.progress || 0) * 100))}%"></i></div>`}</div>
+        ${d.state === 'finished' || d.state === 'completed' || unsized(d) ? '' : `<div class="bar ${d.state}"><i style="width:${Math.max(0, Math.min(100, (d.progress || 0) * 100))}%"></i></div>`}</div>
         <div class="acts">${actions(d)}</div>`;
       if (row._html !== html) { row.innerHTML = html; row._html = html; }
       row.classList.toggle('sel', d.id === sel);
@@ -621,14 +629,17 @@ enum DownloadsPageTemplate {
   const pbtn = (act, ic, label, cls = '') => `<button class="pill ${cls}" data-act="${act}">${icon(ic, 13)}${label}</button>`;
   const section = (title, body, extra = '') => body ? `<div class="sect"><div class="sect-h"><h5>${title}</h5>${extra}</div>${body}</div>` : '';
   const chip = (text, cls = '') => `<span class="chip ${cls}">${text}</span>`;
-  function ring(frac, state) {
+  function ring(frac, d) {
+    const state = d.state;
     const r = 23, c = 2 * Math.PI * r, f = Math.max(0, Math.min(1, frac || 0));
+    if (unsized(d)) return `<svg class="ring ${state}" width="58" height="58" viewBox="0 0 58 58"><circle cx="29" cy="29" r="${r}" class="track"/>
+      ${spinning(d) ? `<circle cx="29" cy="29" r="${r}" class="fill turning" stroke-dasharray="${c * 0.28} ${c}"/>` : ''}</svg>`;
     return `<svg class="ring ${state}" width="58" height="58" viewBox="0 0 58 58"><circle cx="29" cy="29" r="${r}" class="track"/>
       <circle cx="29" cy="29" r="${r}" class="fill" stroke-dasharray="${c}" stroke-dashoffset="${c * (1 - f)}" transform="rotate(-90 29 29)"/>
       <text x="29" y="33" text-anchor="middle">${f >= 1 ? '✓' : Math.floor(f * 100) + '%'}</text></svg>`;
   }
   function hero(d, frac, status, line, buttons) {
-    return `<div class="hero"><div class="hero-l">${ring(frac, d.state)}<div class="hero-t"><b class="st ${d.state}">${esc(status)}</b><span>${line}</span></div></div>
+    return `<div class="hero"><div class="hero-l">${ring(frac, d)}<div class="hero-t"><b class="st ${d.state}">${esc(status)}</b><span>${line}</span></div></div>
       <div class="hero-r">${buttons}</div></div>`;
   }
   const empty = (ic, text) => `<div class="pane-empty">${icon(ic, 22)}<p>${text}</p></div>`;
@@ -660,8 +671,8 @@ enum DownloadsPageTemplate {
     }
     const frac = d.state === 'finished' ? 1 : (d.progress || 0);
     const line = d.state === 'running'
-      ? `${size(d.done)} of ${size(d.size)} · ${speed(d.speed)}${d.eta ? ' · ' + time(d.eta) + ' left' : ''}`
-      : d.state === 'finished' ? `${size(d.size)}${d.completed && d.added ? ' · took ' + time((d.completed - d.added) / 1000) : ''}` : `${size(d.done)} of ${size(d.size)}`;
+      ? `${doneOf(d)} · ${speed(d.speed)}${d.eta ? ' · ' + time(d.eta) + ' left' : ''}`
+      : d.state === 'finished' ? `${size(d.size)}${d.completed && d.added ? ' · took ' + time((d.completed - d.added) / 1000) : ''}` : doneOf(d);
     const buttons = (d.state === 'running' ? pbtn('pause', 'pause', 'Pause') : d.state !== 'finished' && d.resumable ? pbtn('resume', d.state === 'failed' ? 'retry' : 'play', d.state === 'failed' ? 'Try Again' : 'Resume') : '')
       + (d.state === 'finished' ? pbtn('open', 'open', 'Open') + pbtn('reveal', 'folder', 'Show in Finder') : '')
       + pbtn('copy', 'copy', 'Copy Address') + pbtn('remove', 'x', 'Remove', 'danger');
@@ -1159,7 +1170,11 @@ enum DownloadsPageTemplate {
   });
 
   // Drawing and polling
-  function draw() { drawSidebar(); drawHeader(); drawList(); drawDetail(); }
+  function draw() { drawSidebar(); drawHeader(); drawList(); drawDetail(); keepSpinning(); }
+  // Rows are made again each second: every spinner runs on the page's clock, so a new one carries on from the old one.
+  function keepSpinning() {
+    for (const e of document.querySelectorAll('.spin, .turning')) for (const a of e.getAnimations()) if (a.animationName === 'spin') a.startTime = 0;
+  }
   let timer = null, inflight = false;
   async function refresh() {
     if (inflight) return;
