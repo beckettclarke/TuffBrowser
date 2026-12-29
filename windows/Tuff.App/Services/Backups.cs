@@ -212,6 +212,7 @@ public static class Backups
     // As Tuff starts
 
     private static BackupItem[] s_restored = [];
+    public static bool HasRestored(BackupItem item) => s_restored.Contains(item);
     private static string? s_failure;
 
     /// <summary>Before anything reads the data folder.</summary>

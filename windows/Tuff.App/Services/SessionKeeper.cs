@@ -78,9 +78,9 @@ public sealed class SessionKeeper
         IsFresh = !File.Exists(_file);
         if (JsonFile.Load(_file, ModelJson.Default.SessionSnapshot) is { } saved)
         {
-            if (!App.Settings.Current.General.RestoreSession) saved = saved.WithoutOpenTabs();
+            // A backup brings its open tabs with it, whatever the setting says.
+            if (App.Settings.Current.General.RestoreSession || Backups.HasRestored(BackupItem.Tabs)) Others = saved.Windows ?? []; else saved = saved.WithoutOpenTabs();
             Session.Restore(_browser, saved);
-            if (App.Settings.Current.General.RestoreSession) Others = saved.Windows ?? [];
             _closed.AddRange(saved.ClosedWindows ?? []);
         }
         _browser.EnsureSpace();
