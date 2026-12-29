@@ -62,6 +62,9 @@ final class Torrent {
     private var orderDirty = true
     private var orderBuilt = Date.distantPast
     private var need = [UInt8]()
+    private(set) var wantedBytes: Int64 = 0
+    /// Whole pieces can include padding or parts of skipped files. Clamp only when reporting.
+    private var neededPieceBytes: Int64 = 0
     private var endgame = false
     /// Smart ban: blocks of a piece that failed, by who sent them and what they hashed to.
     private var failedBlocks: [Int: [Int: (ip: String, hash: Data)]] = [:]
@@ -264,7 +267,9 @@ final class Torrent {
     func updatePriorities() {
         guard let info else { return }
         var pr = [UInt8](repeating: 0, count: info.pieceCount)
+        var wanted: Int64 = 0
         for (i, f) in info.files.enumerated() where !f.isPad && i < filePriority.count && filePriority[i] > 0 {
+            wanted += f.length
             guard let range = info.pieces(ofFile: i) else { continue }
             let p = UInt8(min(filePriority[i], 3))
             for piece in range where pr[piece] < p { pr[piece] = p }
@@ -273,6 +278,7 @@ final class Torrent {
                 pr[range.upperBound] = 4
             }
         }
+        wantedBytes = wanted
         piecePriority = pr
         orderDirty = true
         rebuildNeed()
@@ -295,23 +301,18 @@ final class Torrent {
     private func rebuildNeed() {
         guard let info else { return }
         need = [UInt8](repeating: 0, count: (info.pieceCount + 7) / 8)
-        for i in 0..<info.pieceCount where piecePriority[i] > 0 && !have[i] { need[i >> 3] |= 0x80 >> (i & 7) }
+        var missing: Int64 = 0
+        for i in 0..<info.pieceCount where piecePriority[i] > 0 && !have[i] {
+            need[i >> 3] |= 0x80 >> (i & 7)
+            missing += Int64(info.pieceSize(i))
+        }
+        neededPieceBytes = missing
     }
 
     /// Every wanted piece is here.
-    var isComplete: Bool { info != nil && !need.contains { $0 != 0 } }
+    var isComplete: Bool { info != nil && neededPieceBytes == 0 }
 
-    var wantedBytes: Int64 {
-        guard let info else { return 0 }
-        return info.files.indices.reduce(0) { $0 + (filePriority[$1] > 0 && !info.files[$1].isPad ? info.files[$1].length : 0) }
-    }
-
-    var leftBytes: Int64 {
-        guard let info else { return 0 }
-        var left: Int64 = 0
-        for i in 0..<info.pieceCount where need[i >> 3] & (0x80 >> (i & 7)) != 0 { left += Int64(info.pieceSize(i)) }
-        return min(left, wantedBytes)
-    }
+    var leftBytes: Int64 { min(neededPieceBytes, wantedBytes) }
 
     // MARK: Running
 
@@ -1218,7 +1219,12 @@ final class Torrent {
         guard let progress = downloading.removeValue(forKey: piece), let info else { return }
         if check.ok {
             have[piece] = true
-            need[piece >> 3] &= ~(0x80 >> (piece & 7))
+            // The user may have skipped this piece while it was in flight.
+            let mask: UInt8 = 0x80 >> (piece & 7)
+            if need[piece >> 3] & mask != 0 {
+                need[piece >> 3] &= ~mask
+                neededPieceBytes -= Int64(info.pieceSize(piece))
+            }
             dirty = true
             // Smart ban: compare against what each peer sent the time it failed.
             if let failed = failedBlocks.removeValue(forKey: piece), let good = check.blockHashes {

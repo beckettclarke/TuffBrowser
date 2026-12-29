@@ -421,8 +421,13 @@ final class TorrentTests: XCTestCase {
                 info: nil, have: Data([0x80]), priorities: [3, 0], partials: ["1": [0]], stamps: [],
                 renamed: ["0": ["renamed"]], rootName: "Custom"
             )
+            XCTAssertFalse(torrent.isComplete)
+            XCTAssertEqual(torrent.wantedBytes, 0)
             XCTAssertTrue(torrent.adoptMetadata(complete))
             XCTAssertTrue(torrent.have[0])
+            XCTAssertTrue(torrent.isComplete)
+            XCTAssertEqual(torrent.wantedBytes, Int64(pieceLength))
+            XCTAssertEqual(torrent.leftBytes, 0)
             XCTAssertEqual(torrent.filePriority, [3, 0])
             XCTAssertEqual(torrent.name, "Custom")
             XCTAssertEqual(torrent.storage?.rootName, "Custom")
@@ -431,6 +436,8 @@ final class TorrentTests: XCTestCase {
                 let partials = torrent.resumeData()["partials"] as? [String: [Int]]
                 XCTAssertEqual(partials?["1"], [0])
                 XCTAssertFalse(torrent.have[0], "recheck removes a saved have whose file is absent")
+                XCTAssertFalse(torrent.isComplete)
+                XCTAssertEqual(torrent.leftBytes, Int64(pieceLength))
                 checked.fulfill()
             }
         }
@@ -445,6 +452,56 @@ final class TorrentTests: XCTestCase {
             let torrent = Torrent(session: .shared, source: magnet, savePath: base, paused: true)
             XCTAssertFalse(torrent.adoptMetadata(TorrentSource(infoHash: magnet.infoHash, infoHashV2: nil, info: wrong, name: wrong.name)))
         }
+    }
+
+    func testProgressWhenSkippingAnInFlightPiece() throws {
+        let pieces = [Data(count: 16_384), Data(count: 16_384), Data(count: 4_096)]
+        let info = try TorrentInfo(raw: BValue.d([
+            "name": .s("progress"), "piece length": .int(16_384),
+            "pieces": .bytes(pieces.map(sha1).reduce(Data(), +)),
+            "files": .list([
+                .d(["length": .int(16_384), "path": .list([.s("a")])]),
+                .d(["length": .int(8_192), "path": .list([.s("pad")]), "attr": .s("p")]),
+                .d(["length": .int(12_288), "path": .list([.s("b")])]),
+            ]),
+        ]).encoded)
+        let source = TorrentSource(infoHash: info.infoHash, infoHashV2: nil, info: info, name: info.name)
+        let base = FileManager.default.temporaryDirectory.appendingPathComponent("tuff-progress-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: base) }
+        let session = TorrentSession()
+        let peer = Peer(transport: Pipe(connects: false), incoming: false)
+        let torrent = engineQueue.sync {
+            let t = Torrent(session: session, source: source, savePath: base, paused: true)
+            peer.phase = .active
+            peer.suggested = [0, 1, 2]
+            t.handle(peer, 14, Data()) // Have all
+            t.handle(peer, 1, Data()) // Unchoke
+            XCTAssertEqual(peer.requests.count, 3)
+            XCTAssertEqual(t.wantedBytes, 28_672)
+            t.filePriority = [0, 1, 3]
+            t.updatePriorities()
+            XCTAssertEqual(t.wantedBytes, 12_288)
+            XCTAssertEqual(t.leftBytes, 12_288)
+            return t
+        }
+        for (i, left) in [Int64(12_288), 4_096, 0].enumerated() {
+            var block = Data()
+            block.put32(UInt32(i))
+            block.put32(0)
+            block.append(pieces[i])
+            engineQueue.sync { torrent.handle(peer, 7, block) }
+            // Wait for the block to pass through buffering, hashing and writing before its callback.
+            session.disk.queue.sync {}
+            session.disk.hashQueue.sync(flags: .barrier) {}
+            session.disk.queue.sync {}
+            engineQueue.sync {
+                XCTAssertTrue(torrent.have[i])
+                XCTAssertEqual(torrent.leftBytes, left)
+                XCTAssertEqual(torrent.isComplete, left == 0)
+                XCTAssertEqual(torrent.summary()["done"] as? Int64, 12_288 - left)
+            }
+        }
+        session.disk.queue.sync {}
     }
 
     func testDownloadsPageGetsOnlyTheFilesThatChanged() throws {
@@ -480,6 +537,7 @@ final class TorrentTests: XCTestCase {
 
             // One file skipped: just that row.
             torrent.filePriority[1] = 0
+            torrent.updatePriorities()
             let changed = torrent.detail(files: sig)
             XCTAssertNil(changed["files"]); XCTAssertNil(changed["fileDone"])
             let rows = try! XCTUnwrap(changed["fileChanges"] as? [[Any]])
