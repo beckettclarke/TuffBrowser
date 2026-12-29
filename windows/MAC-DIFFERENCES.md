@@ -10,8 +10,8 @@ Written 24 December 2026 from reading both apps' code, and since then the runnin
 ## 0. Found in the second comparison
 
 From comparing both apps' code again on 24 December 2026, after sections 1 to 5 were closed. The first four, which could lose people's work or sign
-them out, were closed on 29 December 2026 on a Mac: they compile and the model's tests pass, but **none of it has run on Windows yet** (see
-"Couldn't be tested here").
+them out, were closed on 29 December 2026 on a Mac. They compile, the model's tests pass, and the app starts and gets through its tour in CI on x64 and
+ARM. The tour doesn't go through those fixes, though, and **nobody has tried them by hand on a PC** (see "Couldn't be tested here").
 
 ### Can lose work or sign-ins
 
@@ -29,7 +29,7 @@ them out, were closed on 29 December 2026 on a Mac: they compile and the model's
 - [ ] Unloading tabs when memory runs low, when one gets very big, or when too many are loaded. Here there's only the timer.
 - [ ] The preview card (picture, title, site) when the pointer rests on a horizontal tab. Here it's only the title.
 - [ ] The question that lets an embedded site use its cookies (`requestStorageAccess`).
-- [ ] "Don’t let this page show more dialogs", from a page's second dialog on.
+- [x] "Don’t let this page show more dialogs", from a page's second dialog on.
 - [ ] Show Certificate on the certificate warning.
 - [ ] Syncing extensions' settings (`storage.sync`): the core's list of what syncs leaves them out.
 - [ ] Copy One-Time Code in Settings → Passwords. Filling codes on pages works.
@@ -39,6 +39,53 @@ them out, were closed on 29 December 2026 on a Mac: they compile and the model's
 
 - [~] Filling from the "Me" card in Contacts: Windows has no equal; saved addresses do this.
 - [~] Force-click link previews: they need a Force Touch trackpad. Shift+click opens Peek.
+
+## 0.1 Found in the third comparison
+
+From going through both apps' code once more on 29 December 2026.
+
+### Bugs
+
+Fixed the same day, on a Mac. They compile and the model's tests pass; the scripts that run in pages were also tried in Chrome. **None has run on Windows.**
+
+- [x] **A website could reach into the PDF and picture viewers**, which have the site's own address: read the saved signature, and use what the viewer may
+  ask the app to do. The viewer is now kept apart from other pages, signs what it asks for, and gets the signature only when the Sign menu opens. Over plain http it
+  can't be kept apart, so PDFs and pictures from there open in the browser's own viewer, on purpose.
+- [x] Tuff's shortcut ran even when the page had used the key, such as Ctrl+B in a text editor.
+- [x] Changes to a PDF were lost without a question when its folder, space or profile was deleted, or it went to a space of another profile. "Delete Pinned Tab"
+  only unloaded a tab with such changes, and moving one to another window closed it.
+- [x] Closing a tab never let the page ask "Leave this page?".
+- [x] The tabs of a deleted folder couldn't be reopened.
+- [x] All but one pane of a split counted as unseen, so they could unload as soon as the split was left. (The Mac's code looks the same.)
+- [x] Clear History left the recently closed tabs of other windows.
+- [x] Dialogs, sign-ins and permission questions of a tab in the background came up over the tab in front. They now wait for their own.
+- [x] A page that kept showing alerts could keep its window from closing.
+- [x] When the ad blocker's first download failed, nothing was blocked until Tuff started again. It's now tried again every five minutes.
+- [x] An extension closing a window skipped the questions about downloads and unsaved PDFs.
+- [x] Idle tabs were only closed in the main window.
+
+Suspected from the code, and to be looked at on a PC before anything is changed:
+
+- [ ] The address bar may complete what's typed in the middle of writing Chinese or Japanese.
+- [ ] With "Upgrade to HTTPS" on, a site that takes over 5 seconds to answer is opened over http.
+- [ ] An extension set to "When you click it" may restart each time it's let into a site.
+- [ ] The session is written on the thread that draws the window, which could stutter with very many tabs.
+
+### Missing
+
+- [ ] The video page: Tuff's controls for a video opened by itself, the filmstrip with frame steps, saving clips, and playing MKV, WebM and FLV files.
+- [ ] Web Serial, WebHID, WebUSB, Web Bluetooth, serial ports over Bluetooth and Web MIDI, with Tuff's own card to choose a device and a list of them for each site. What
+  WebView2 does with these by itself hasn't been looked at.
+- [ ] The `tuff` command that lets other programs use the browser, with its access levels, the card that asks, and the test copy. `Tuff.exe`'s own commands (README.md) do much less.
+- [ ] Extensions' side panels that go on working when closed, with a switch for each extension.
+- [ ] For extensions that drive pages: a say in which files they upload, `Tuff.waitForSettled`, and traces. Pop-ups aren't reported to extensions as `popup` windows.
+- [ ] `chrome.downloads.download` ignores `method`, `headers`, `body`, `saveAs` and `conflictAction`, and `getFileIcon` answers with nothing.
+- [ ] Extensions that talk to a program on the PC (native messaging, as 1Password's does): not tried.
+- [ ] A link to a file, on a page that asks before it's left, asks although the page would stay.
+- [ ] Importing several of a browser's profiles at once, each into its own.
+- [ ] Tuff's own Picture in Picture window. Here it's Chromium's.
+- [ ] Copy Image Address in the reader, and translations that show as they come in.
+- [~] After closing a tab the Mac shows the last one used, Windows the one below. Both have the setting.
 
 ## 1. Missing entirely on Windows
 
@@ -278,7 +325,11 @@ the screen was locked, so nobody has seen them drawn. Still to do by hand: a rea
 
 ## Couldn't be tested here
 
-- Everything from 29 December 2026, which was written on a Mac. Worth trying first: signing in to a site with a session cookie and restarting Tuff; Back
+- Everything from 29 December 2026, which was written on a Mac. From the third comparison (section 0.1): opening, marking and signing a PDF from an https site, one from a plain http
+  site, and one on the PC; Ctrl+B and Ctrl+U in Google Docs and on an ordinary page; closing one tab and several with something typed in a page that asks before it's left; deleting a folder, a space and
+  a profile, and moving a tab to another window, with an unsaved PDF in them; an alert, a sign-in and a permission question from a tab in the background; closing a window and quitting while a page shows
+  one alert after another; starting for the first time without a connection and then going online; and the four suspicions listed there.
+- From the second comparison: signing in to a site with a session cookie and restarting Tuff; Back
   past a restart, and from the list on a held Back button; ending Tuff in Task Manager twice while it starts; a tab whose page crashes; closing a
   window with an unsaved PDF; typing in a form and leaving the tab for longer than tabs stay loaded; restoring a backup; Ctrl+W, Ctrl+F and recording or removing a shortcut with Settings in front.
 - Dragging tabs with a real mouse, between two windows and from Explorer (the tests call the same code with made-up points); stopping the camera and microphone from the tab menu.
@@ -311,3 +362,4 @@ the screen was locked, so nobody has seen them drawn. Still to do by hand: a rea
 1. **A run on a real PC** of what's first in "Couldn't be tested here".
 2. **The first release:** signing, the download on the website, and the checks by hand above.
 3. **The smaller gaps in section 0**, starting with unloading when memory runs low and the tab preview cards.
+4. **What's missing in section 0.1**, starting with email files and the video page.
