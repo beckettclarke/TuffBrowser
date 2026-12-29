@@ -1,0 +1,486 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Where Tuff got faster · Runtime benchmarks</title>
+<style>
+:root {
+  color-scheme: light dark;
+  --ink: var(--foreground,light-dark(#121d26,#f0f4fa));
+  --quiet: var(--muted-foreground,light-dark(#536370,#a7b4c1));
+  --line: var(--border,light-dark(#dce1e6,#353e4b));
+  --tint: light-dark(#1056df,#88b6ff);
+  --soft: color-mix(in srgb,var(--tint) 8%,transparent);
+  --type: var(--font-sans,-apple-system,BlinkMacSystemFont,"Helvetica Neue",Arial,sans-serif);
+  --mono: var(--font-mono,"SF Mono",ui-monospace,monospace);
+}
+* { box-sizing:border-box }
+body { margin:0; color:var(--ink); font:15px/1.48 var(--type); -webkit-font-smoothing:antialiased }
+main { width:min(1024px,calc(100% - clamp(24px,7vw,88px))); max-width:1024px; margin:auto; padding-bottom:30px }
+nav, .flex, .bar, .options, .modes, .brand { display:flex; align-items:center }
+nav, .flex, .options { justify-content:space-between; gap:12px }
+nav { border-bottom:1px solid var(--line); padding-block:19px }
+.brand { gap:8px; font-size:22px; font-weight:680; letter-spacing:-.045em }
+.brand svg { width:23px; height:auto; color:var(--tint) }
+a { text-decoration:none; color:var(--tint) }
+a:hover { text-decoration:underline; text-underline-offset:3px }
+nav a, footer a { color:inherit; font-size:13px; font-weight:550 }
+h1,h2,p { margin:0 }
+h1 { font-size:clamp(37px,6.35vw,68px); line-height:1.04; font-weight:660; letter-spacing:-.055em; text-wrap:balance }
+h2 { font-size:clamp(23px,3.3vw,30px); font-weight:630; line-height:1.14; letter-spacing:-.036em }
+header { padding:clamp(28px,5vw,54px) 0 25px }
+.eyebrow { font:550 11px/1.5 var(--mono); letter-spacing:.1em; text-transform:uppercase; color:var(--quiet) }
+header .eyebrow { margin-bottom:12px; color:var(--tint) }
+header p { max-width:64ch; margin-top:14px; color:var(--quiet); font-size:clamp(16px,2.2vw,19px); text-wrap:pretty }
+section { margin-bottom:32px }
+button,select { font:inherit; color:inherit; background:transparent; cursor:pointer; border:0; padding:0 }
+:focus-visible { outline:3px solid var(--tint); outline-offset:3px }
+button,summary,a,select { -webkit-tap-highlight-color:transparent; touch-action:manipulation }
+.modes { flex-wrap:wrap; gap:5px }
+.modes button { padding:8px 13px; border-radius:99px; font-size:14px; font-weight:550 }
+.modes button:hover,summary:hover { background:var(--soft) }
+.modes button[aria-pressed=true] { background:var(--ink); color:var(--background,light-dark(white,#17212c)) }
+.chart { padding:24px 0; border-block:1px solid var(--line); margin-top:13px }
+#featured { display:grid; grid-template-columns:minmax(155px,1fr) 2fr; gap:28px; align-items:center }
+#rate { color:var(--tint); display:block; font-size:clamp(52px,8.8vw,90px); font-weight:620; letter-spacing:-.065em; line-height:1.05; font-variant-numeric:tabular-nums }
+#caption { margin:6px 0 0; font-size:15px; font-weight:550 }
+#scenario { display:block; color:var(--quiet); font-size:13px; margin-top:5px }
+.bars { display:grid; gap:14px }
+.bar { justify-content:space-between; font-size:14px; font-weight:550; margin-bottom:6px }
+.numbers,.value, #total, .ratio, .factor { font-variant-numeric:tabular-nums }
+.track { height:21px; border-radius:4px; overflow:hidden; background:var(--soft) }
+.fill { height:100%; border-radius:inherit; min-width:2px; background:var(--tint) }
+.before { background:repeating-linear-gradient(-52deg,var(--quiet) 0 2px,transparent 2px 5px); opacity:.8 }
+#context { margin-top:18px; color:var(--quiet); font-size:14px; max-width:90ch; text-wrap:pretty }
+.options { flex-wrap:wrap; margin:16px 0 8px }
+select { font-size:14px; font-weight:520; padding:7px 10px; border:1px solid var(--line); border-radius:8px }
+select option { color:CanvasText; background:Canvas }
+#total { font:12px var(--mono); color:var(--quiet) }
+.grid { display:grid; align-items:center; grid-template-columns:minmax(0,1fr) 14% 14% 12% 15px; gap:12px }
+.head { color:var(--quiet); font-size:12px; font-weight:500; padding:9px 0; text-align:right }
+.head span:first-child { text-align:left }
+summary { cursor:pointer; list-style:none; padding:15px 0; scroll-margin-top:10px }
+summary::-webkit-details-marker { display:none }
+details,footer { border-top:1px solid var(--line) }
+.what { font-size:16px; line-height:1.29; letter-spacing:-.015em; font-weight:570; text-wrap:pretty }
+.what small { color:var(--quiet); font-size:13px; display:block; margin-top:4px; letter-spacing:0; font-weight:400 }
+.value,.ratio { text-align:right; white-space:nowrap; font-size:14px }
+.value.old { color:var(--quiet) }
+.ratio { font-weight:660; font-size:17px; letter-spacing:-.02em }
+.fast { color:var(--tint) }
+summary::after { content:""; width:6px; height:6px; border:solid var(--quiet); border-width:0 1.5px 1.5px 0; transform:rotate(45deg); justify-self:center }
+details[open] summary::after { transform:rotate(225deg) }
+.notes { font-size:15px; line-height:1.55; max-width:79ch; padding:0 0 21px }
+.notes p+p { margin:8px 0 0; color:var(--quiet) }
+.notes a { display:inline-block; margin:12px 18px 0 0; font-size:14px; font-weight:550 }
+#methods { padding-top:25px; border-top:1px solid var(--line) }
+#methods p,li { font-size:14px; max-width:84ch; margin-top:9px; color:var(--quiet); text-wrap:pretty }
+#methods h2 + p { margin-top:15px }
+h3 { font-size:17px; letter-spacing:-.012em; margin:21px 0 7px }
+ul { padding-left:18px }
+footer { padding-top:18px; color:var(--quiet) }
+@media(min-width:1100px){ main{padding-top:12px} }
+@media(max-width:620px){
+  #featured { grid-template-columns:1fr; gap:16px }
+  .stat { display:flex; align-items:center; gap:18px }
+  #caption { margin:0; font-size:14px }
+  #scenario { margin:3px 0 0; font-size:12px }
+  .track { height:16px }
+  .modes button { font-size:13px; padding:7px 10px }
+  .modes { gap:2px }
+  .chart { padding:18px 0 }
+  .grid { grid-template-columns:auto auto 1fr 16px; gap:7px; align-items:center }
+  .what { grid-column:1 / 4 }
+  summary::after { grid-row:1; grid-column:4 }
+  .value,.ratio { grid-row:2; font-size:14px }
+  .value.old::after { content:"  →"; padding-left:5px }
+  .ratio { font-size:16px }
+  .head { display:none }
+  #total { font-size:11px }
+  select { font-size:13px; padding:7px }
+  .options { gap:6px; margin-top:14px }
+}
+@media print { details .notes{display:block} nav a, .modes, .options { display:none } details { break-inside:avoid } }
+</style>
+</head>
+<body>
+<main>
+<nav aria-label="Report"><span class="brand"><svg aria-hidden="true" width="175" height="158" viewBox="0 0 175 158" fill="none" xmlns="http://www.w3.org/2000/svg">
+<path d="M174.69 41.6091C175.073 42.8919 174.113 44.1818 172.774 44.1818H113.122C112.394 44.1818 111.725 44.5766 111.372 45.2128L49.4915 156.938C48.6347 158.485 46.3393 158.24 45.8275 156.548L29.4942 102.522C29.3373 102.003 29.3978 101.443 29.6617 100.969L59.6587 47.1556C60.4018 45.8225 59.438 44.1818 57.9118 44.1818H13.7204C12.8315 44.1818 12.0492 43.5952 11.8003 42.7418L0.0806519 2.56C-0.292681 1.28 0.667318 0 2.00065 0H160.765C161.649 0 162.428 0.580327 162.681 1.42729L174.69 41.6091Z" fill="currentColor"/>
+</svg> Tuff</span><a href="#methods">Method ↓</a></nav>
+<header>
+<div class="eyebrow">Runtime report &nbsp; / &nbsp; 29 Dec 2026</div>
+<h1>Where Tuff got faster</h1>
+<p id="intro">Local address bar suggestions took 0.30 ms per key at the median, down from 4.77 ms. The biggest gains came as the search narrowed.</p>
+</header>
+<section aria-label="Benchmark highlights">
+<div class="modes" id="choices" role="group" aria-label="Choose a comparison"></div>
+<div class="chart" aria-live="polite">
+<div id="featured">
+<div class="stat"><span id="rate"></span><div><p id="caption"></p><span id="scenario"></span></div></div>
+<div class="bars">
+<div><div class="bar"><span>Before</span><span class="numbers" id="before"></span></div><div class="track"><div class="fill before"></div></div></div>
+<div><div class="bar"><span>After</span><span class="numbers" id="after"></span></div><div class="track"><div class="fill" id="fill"></div></div></div>
+</div>
+</div>
+<p id="context"></p>
+</div>
+</section>
+<section id="results">
+<div class="flex"><h2>Benchmark results</h2><span id="total" aria-live="polite"></span></div>
+<div class="options">
+<select id="area" aria-label="Filter results by area"><option value="">All areas</option></select>
+<select id="sort" aria-label="Order results"><option value="saved">Most time saved</option><option value="rate">Biggest speedup</option><option value="name">Alphabetical</option></select>
+</div>
+<div class="head grid"><span>Operation and workload</span><span>Before</span><span>After</span><span>Speedup</span></div>
+<div id="list"></div>
+</section>
+<section id="methods">
+<h2>How we measured</h2>
+<p>Each row compares the same operation on the same generated input before and after the relevant changes. Expand a row for the scope, smaller cases and source code. The chart uses a linear time scale. Blue numbers mark gains of at least 10×.</p>
+<p>We used optimized Swift and Rust, plus JavaScript and WebKit harnesses on macOS. The mobile and Windows results isolate code that can run on a Mac. Desktop and mobile app builds were checked separately. Other builds ran during some samples, so treat elapsed times as approximate.</p>
+<p>We timed repeated runs with synthetic inputs and report medians in seconds, milliseconds or microseconds. Speedup is the original time divided by the new time, calculated before rounding. The workloads vary in frequency and some overlap, so adding the savings would overstate the effect. These tests do not establish a browser-wide speedup.</p>
+<h3>Reproduce the address bar comparison</h3>
+<p>Run this from the repository on macOS with Xcode installed. It compiles both revisions in a temporary folder and compares the suggested addresses after every key.</p>
+<pre style="font:13px/1.6 var(--mono);overflow:auto;padding-block:6px">python3 desktop/scripts/perf/typing.py 972f8ab a13a77d</pre>
+<h3>What still needs a test</h3>
+<ul id="further"></ul>
+</section>
+<footer class="flex"><span class="eyebrow">Tuff Browser · Performance</span><a href="#">Back to top ↑</a></footer>
+</main>
+<script>
+const results = [
+  {
+    "id": "typing",
+    "area": "Browsing",
+    "name": "Address bar suggestions",
+    "size": "20,000 pages · 4,000 sites · 1,000 bookmarks",
+    "before": 4.7746,
+    "after": 0.3022,
+    "commits": [
+      "8051a4b",
+      "a13a77d"
+    ],
+    "change": "Tuff narrows a previous search as you type and looks up site names by profile and first character. It still ranks every potential match, including results that were outside the previous top three.",
+    "note": "Median thread CPU per key over seven synthetic queries and 15 passes, including site completion, bookmark search and history ranking. The mean fell from 5.53 to 1.98 ms. The 95th percentile fell from 10.16 to 7.46 ms. A busier first run measured 9.25 to 0.40 ms at the median. Ordered results matched. Open tabs, remote suggestions and painting were excluded.",
+    "highlight": "The first key still searches all 20,000 pages and improved 1.67×. From the third character onward, the median fell from 4.45 to 0.27 ms. Across all keys, the mean improved 2.79×."
+  },
+  {
+    "id": "hosts",
+    "area": "Browsing",
+    "name": "Site name completion",
+    "size": "4,000 sites · one matching address",
+    "before": 1.2570156,
+    "after": 0.0060805,
+    "commits": [
+      "8051a4b"
+    ],
+    "change": "Tuff used to remove a profile identifier from every site name on each key press. It now keeps names intact and searches just the sites with the right initial.",
+    "note": "Ten alternating batches of optimized Swift, measured in thread CPU time. Even when all 4,000 names began with the same letter, a single match was 27× faster. Deleting a page cost an extra 0.11 µs in the mixed set. This step is included in the address bar result."
+  },
+  {
+    "id": "tabsync",
+    "area": "Sync",
+    "name": "Matching imported tabs",
+    "size": "288 local and 288 remote tabs",
+    "before": 509.094,
+    "after": 3.763,
+    "commits": [
+      "84d64b0"
+    ],
+    "change": "Tuff now groups server tabs by normalized address once. It used to parse both addresses again for every possible pair. Duplicate tabs still claim the same records in the same order.",
+    "note": "Seven alternating pairs, measured in process CPU time. One in five local tabs had no match. The 24-tab case improved 9.7×. A remote-only session showed no benefit. This covers first-sync matching and excludes network and storage.",
+    "highlight": "Matching a large imported space used about half a second less CPU. For 24 tabs, matching went from 3.27 to 0.34 ms."
+  },
+  {
+    "id": "booksync",
+    "area": "Sync",
+    "name": "Merging bookmarks",
+    "size": "2,000 per side · one folder · 50% overlap",
+    "before": 433.33,
+    "after": 11.1167,
+    "commits": [
+      "87575f6"
+    ],
+    "change": "Tuff looks up equivalent items by type, title and URL within each folder. A queue for identical items keeps their server order intact.",
+    "note": "Seven alternating pairs, measured in CPU time. This includes the in-memory merge. Spreading the same input across 20 folders improved it 2.9×. Already paired bookmarks need little matching work. All 3,000 randomized comparisons agreed."
+  },
+  {
+    "id": "winmarks",
+    "area": "Windows",
+    "name": "Preparing a window redraw",
+    "size": "8 tabs · 10,000 nested bookmarks",
+    "before": 10.1136,
+    "after": 0.4122,
+    "commits": [
+      "3740493"
+    ],
+    "change": "Windows now sends the bookmark bar only the visible top-level titles and addresses. Nested bookmarks stay available to commands that need the full tree.",
+    "note": "21 alternating samples of optimized Rust. The script shrank from 1.69 MB to 33 KB. The small tree improved 1.13× and a flat list improved 1.09×. Initial loading and WebView2 execution were outside the timer.",
+    "highlight": "With nested bookmarks, the script sent to the window shrank from 1.69 MB to 33 KB. A flat list improved by only 1.09×."
+  },
+  {
+    "id": "winarchive",
+    "area": "Windows",
+    "name": "Preparing the archive reply",
+    "size": "500 archived tabs · 15 pages each",
+    "before": 4.232,
+    "after": 0.854,
+    "commits": [
+      "e5d9f15"
+    ],
+    "change": "History and bookmark commands no longer copy the back and forward lists of every archived tab. The archive page requests only display fields.",
+    "note": "25 samples of optimized Rust, including response construction. Preparing just the overview dropped from 1.97 ms to 96 µs. Replies matched across workloads. This excludes worker scheduling, communication with the core and WebView2."
+  },
+  {
+    "id": "pipe",
+    "area": "Windows",
+    "name": "Reading a large core request",
+    "size": "256 KiB message · 64 reads",
+    "before": 26.065292,
+    "after": 0.10167,
+    "commits": [
+      "74175d7"
+    ],
+    "change": "Tuff reads each new chunk once. A request that spans many reads used to trigger a fresh scan and copy of all the bytes received so far.",
+    "note": "Five alternating batches of Swift thread CPU time for assembling a message. A 1 MiB message went from 417 to 0.40 ms. Batches of short, mixed messages improved 5.8×. Pipe I/O, JSON parsing and command handling are excluded."
+  },
+  {
+    "id": "filters",
+    "area": "Web pages",
+    "name": "Recovering a filter list",
+    "size": "2,048 rules · one rejected line",
+    "before": 3702.2239,
+    "after": 195.637,
+    "commits": [
+      "567b61a"
+    ],
+    "change": "Tuff tests batches of rules and splits a batch only if WebKit rejects it. This import required 21 diagnostic compilations instead of 2,048.",
+    "note": "Five alternating WebKit trials, timed from parsing through final compilation. Selector validation and installation in tabs are excluded. Valid imports skip this fallback. When every rule failed, a three-rule example needed five trials instead of three.",
+    "highlight": "WebKit needed 21 diagnostic compilations instead of 2,048 to identify one bad line. Valid imports skip this recovery step entirely."
+  },
+  {
+    "id": "scroll",
+    "area": "Web pages",
+    "name": "Autofill while scrolling",
+    "size": "20 password field visits · 120 scrolls each",
+    "before": 34.62,
+    "after": 2.186,
+    "commits": [
+      "631eff4",
+      "8b17601"
+    ],
+    "change": "The first scroll dismisses the suggestions. The listener then stops until the field announces focus again. Leaving the field still sends a separate dismissal.",
+    "note": "Host process CPU across a batch of simulated scroll events in a windowless WebKit view. Eleven alternating pairs. Dismissal messages fell from 2,420 to 40. Contact and card fields also improved. The test did not measure frame rate or open the native suggestion UI."
+  },
+  {
+    "id": "translation",
+    "area": "Web pages",
+    "name": "Updating a translated feed",
+    "size": "1,500 stories · one row replaced",
+    "before": 2.80625,
+    "after": 0.675,
+    "commits": [
+      "368dc85"
+    ],
+    "change": "On a translated page, Tuff checks changed text and unfinished work. It also checks that each result still belongs to the current text before applying it.",
+    "note": "WebKit with simulated translations, including the edit and layout. Collection alone improved from 2.00 ms to 0.044 ms. The first pass rose from 98 to 106 ms. A changing counter without a row replacement improved 8.8×. Translation service time is excluded."
+  },
+  {
+    "id": "idle",
+    "area": "Mobile",
+    "name": "Archiving idle tabs",
+    "size": "100 tabs · 50 idle · 50 with page colours",
+    "before": 12.578084,
+    "after": 0.737125,
+    "commits": [
+      "16256bc"
+    ],
+    "change": "Tuff reads the saved selection once. Previously, it rebuilt the session, formatted page colours and checked splits for every tab that might qualify.",
+    "note": "15 alternating samples of the mobile Swift logic, including JSON encoding and in-memory closing. The model used stand-ins for UIKit and storage. With no page colours the gain fell to 2.9×. Selection and saved sessions matched in 256 cases."
+  },
+  {
+    "id": "restore",
+    "area": "Mobile",
+    "name": "Restoring a session",
+    "size": "500 tabs · opening the first history",
+    "before": 23.599667,
+    "after": 1.080667,
+    "commits": [
+      "d94934a"
+    ],
+    "change": "Tuff reads the back and forward list of a restored tab when it is needed. The other 499 files stay on disk. Closing an unopened tab passes its file reference to Undo.",
+    "note": "31 alternating pairs of synthetic tab models with real temporary files and a warm cache, measured through the first history read. The first read and Undo take slightly longer. After closing 100 tabs, keeping 25 undo histories added about 1.6 ms to a full history cleanup. Excludes WebKit startup."
+  },
+  {
+    "id": "bmrow",
+    "area": "Browsing",
+    "name": "Moving bookmark selection",
+    "size": "5,000 rows · one arrow key",
+    "before": 11,
+    "after": 1,
+    "commits": [
+      "62175fa",
+      "76ee8e5"
+    ],
+    "change": "Tuff keeps a reference to each row in display order and updates only the previous and new selection.",
+    "note": "Seven alternating batches in offscreen WebKit after layout settled. With back-to-back keys the speedup was 3×. Continuously scrolling down the page reduced the gain to 2.14×. Painting is excluded."
+  },
+  {
+    "id": "clear",
+    "area": "Browsing",
+    "name": "Clearing sleeping tabs",
+    "size": "1,000 tabs in each of five spaces",
+    "before": 165.720083,
+    "after": 12.405458,
+    "commits": [
+      "24c14bd"
+    ],
+    "change": "For a flat list of sleeping tabs, Tuff checks once whether removal could affect selection, splits or successor links. Complex sessions still use individual closes.",
+    "note": "Seven alternating samples of the synchronous Mac close operation in one space, with four other spaces present. With a single space of 1,000 tabs, the speedup was 2.8×. The main logic was optimized with Debug support. No windows, extensions or on-disk histories were involved."
+  },
+  {
+    "id": "captions",
+    "area": "Media",
+    "name": "Updating video captions",
+    "size": "1,800 cues · one playback update",
+    "before": 0.002976,
+    "after": 0.000212,
+    "commits": [
+      "cf66320"
+    ],
+    "change": "Tuff indexes custom captions on first use so it can skip cues that have already ended. Overlapping and out-of-order captions retain their original display order.",
+    "note": "Nine batches of JavaScriptCore callbacks with a simulated page. Random seeks improved 6.9×. The index adds 16 bytes per cue. Each update saves only a few microseconds. Video decoding and rendering are excluded."
+  },
+  {
+    "id": "torrent",
+    "area": "Media",
+    "name": "Summarizing a torrent",
+    "size": "524,288 pieces · 8,192 files · half complete",
+    "before": 0.2725222,
+    "after": 0.0144903,
+    "commits": [
+      "4caa607"
+    ],
+    "change": "Tuff tracks how many bytes remain as pieces finish, so refreshing progress no longer scans every file and piece.",
+    "note": "Nine alternating optimized Swift runs of the full offline summary. The 512-piece case was 3% slower. At 65,536 pieces, it was 3× faster. Recalculating file priorities on the large example took about 12% longer. This affects progress updates, with no change to network throughput."
+  },
+  {
+    "id": "search",
+    "area": "Browsing",
+    "name": "Ranking history suggestions",
+    "size": "20,000 pages · extending a query",
+    "before": 7.083,
+    "after": 0.376,
+    "commits": [
+      "a13a77d"
+    ],
+    "change": "A longer ASCII query can reuse all previous matches, including lower-ranked candidates. Tuff clears this list when history changes. Broader queries with over 4,096 matches trigger a fresh scan.",
+    "note": "Nine alternating passes over seven queries. This measures thread CPU on second and later characters, excluding site completion. The second key alone barely changed. The cache used about 384 KiB at the limit. All 1,093 ranking comparisons matched."
+  },
+  {
+    "id": "cards",
+    "area": "Mobile",
+    "name": "Positioning tab cards",
+    "size": "100 tabs · one scroll frame",
+    "before": 0.048295,
+    "after": 0.001876,
+    "commits": [
+      "b739b96"
+    ],
+    "change": "The tab switcher calculates the layout and scroll position once per frame. It updates visibility only when it changes and keeps checking for pictures that have just loaded.",
+    "note": "Eleven batches of optimized Swift geometry and state updates with stand-ins for views and pictures. All 756,470 card comparisons matched. This measures a small part of the frame and excludes UIKit drawing."
+  },
+  {
+    "id": "filelookup",
+    "area": "Media",
+    "name": "Locating files for a torrent piece",
+    "size": "8,192 files · one random lookup",
+    "before": 0.0047899,
+    "after": 0.0000803,
+    "commits": [
+      "20e4b48"
+    ],
+    "change": "A binary search finds the first file touched by a piece. Tuff then checks only the files that overlap it, including padding.",
+    "note": "Nine alternating optimized runs with 256 KiB pieces. The verification callback improved 40.8×. Including v2 hashing, the gain was 1.41×. With only one file, lookup barely changed."
+  },
+  {
+    "id": "sequential",
+    "area": "Media",
+    "name": "Checking file completion",
+    "size": "4 GiB file · 16,384 pieces in order",
+    "before": 0.0032926,
+    "after": 0.0000727,
+    "commits": [
+      "50809b4"
+    ],
+    "change": "If the next piece of the file is missing, Tuff knows the file is incomplete and can skip checking the pieces already received.",
+    "note": "Median time per verification callback across nine alternating runs. This isolates the extra shortcut after binary search. It excludes finalization, disk I/O and network transfer. Out-of-order arrivals can still require a scan."
+  }
+];
+const highlights = [["typing","Typing"],["tabsync","First sync"],["filters","Filters"],["winmarks","Redraws"]];
+const get = id => document.getElementById(id);
+const time = (ms, scale = ms) => {
+  const [val,unit] = scale >= 1000 ? [ms/1000,'s'] : scale >= 1 ? [ms,'ms'] : [ms*1000,'µs'];
+  return Number(val.toPrecision(3)).toLocaleString('en-US',{maximumSignificantDigits:3}) + ' ' + unit;
+};
+const rate = r => r.before/r.after;
+const speed = r => Number(rate(r).toPrecision(3)).toLocaleString('en-US',{maximumSignificantDigits:3})+'×';
+function el(tag, parent, text, cls) {
+  const node = document.createElement(tag);
+  if (text) node.textContent = text;
+  if (cls) node.className = cls;
+  parent.append(node);
+  return node;
+}
+function show(r) {
+  for (const b of get('choices').children) b.setAttribute('aria-pressed', String(b.dataset.id === r.id));
+  get('rate').textContent = speed(r);
+  get('caption').textContent = r.name;
+  get('scenario').textContent = r.size;
+  get('before').textContent = time(r.before);
+  get('after').textContent = time(r.after,r.before);
+  get('fill').style.width = 100 / rate(r) + '%';
+  get('context').textContent = r.highlight;
+}
+for (const [key,label] of highlights) {
+  const r = results.find(row => row.id === key);
+  const button = el('button',get('choices'),label);
+  button.dataset.id = key;
+  button.addEventListener('click',() => show(r));
+}
+show(results.find(r => r.id === highlights[0][0]));
+const rows = new Map();
+for (const r of results) {
+  const detail = document.createElement('details');
+  const head = el('summary',detail,null,'grid');
+  const label = el('div',head,r.name,'what');
+  el('small',label,r.area+' · '+r.size);
+  el('span',head,time(r.before),'value old').setAttribute('aria-label','Before '+time(r.before));
+  el('span',head,time(r.after,r.before),'value').setAttribute('aria-label','After '+time(r.after,r.before));
+  el('span',head,speed(r),rate(r) >= 10 ? 'ratio fast' : 'ratio');
+  const notes = el('div',detail,null,'notes');
+  el('p',notes,r.change);
+  el('p',notes,r.note);
+  for (const hash of r.commits) {
+    const link = el('a',notes,'Commit '+hash+' ↗');
+    link.href='https://github.com/beckettclarke/TuffBrowser/commit/'+hash;
+  }
+  if (r.id === 'typing') el('a',notes,'Run the benchmark ↗').href = 'https://github.com/beckettclarke/TuffBrowser/blob/b88b157/desktop/scripts/perf/typing.py';
+  rows.set(r.id,detail);
+}
+for (const area of [...new Set(results.map(r => r.area))].sort()) get('area').add(new Option(area,area));
+function update() {
+  const filtered = results.filter(r => !get('area').value || get('area').value === r.area);
+  const sort = get('sort').value;
+  filtered.sort((a,b) => sort === 'name' ? a.name.localeCompare(b.name) : sort === 'rate' ? rate(b)-rate(a) : (b.before-b.after)-(a.before-a.after));
+  get('total').textContent = filtered.length + ' results';
+  get('list').replaceChildren(...filtered.map(r => rows.get(r.id)));
+}
+get('area').onchange = get('sort').onchange = update;
+update();
+for (const item of ["Large tab strips still create many offscreen views. Measuring drag, rename and accessibility behaviour is the next step before changing which views stay mounted.","Snapshot memory on mobile needs a device trace across sidebar and keyboard switches. Evicting pictures sooner could make the switcher slower to open.","WebKit script registration, cosmetic filter decoding and full-page bookmark rendering remain candidates. We have no measured speedup for these paths."]) el('li',get('further'),item);
+</script>
+</body>
+</html>
