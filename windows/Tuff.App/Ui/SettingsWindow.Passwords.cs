@@ -93,15 +93,15 @@ public sealed partial class SettingsWindow
         {
             var at = login is null ? 1 : 0;
             var (name, password, code) = (result.Fields[at].Trim(), result.Fields[at + 1], result.Fields[at + 2].Trim());
-            if (password.Length == 0) return;
+            if (password.Length == 0) { await Say("Nothing was saved", "A login needs a password."); return; }
             var with = new JsonObject { ["username"] = name, ["password"] = password, ["totp"] = code.Length > 0 ? code : null };
             if (login is not null) { with["id"] = Said(login, "id"); await App.Core.Try("passwords.update", with); }
             else
             {
                 var site = result.Fields[0].Trim();
-                if (Addresses.Origin(site.Contains("://") ? site : "https://" + site) is not { } origin) return;
+                if (Addresses.Origin(site.Contains("://") ? site : "https://" + site) is not { } origin) { await Say("Nothing was saved", site.Length == 0 ? "A login needs the address of its website." : $"“{site}” isn’t the address of a website."); return; }
                 with["origin"] = origin;
-                await App.Core.Try("passwords.save", with);
+                if (await App.Core.Try("passwords.save", with) is null) await Say("Nothing was saved", "Your passwords couldn’t be changed. Start Tuff again, then try once more.");
             }
         }
         else return;
@@ -112,7 +112,7 @@ public sealed partial class SettingsWindow
     {
         if (!await _prompts.Present(new Prompt { Symbol = "key", Title = "Export every password?", Message = "Anyone who opens the file can read them.", Confirm = "Export", Destructive = true })) return;
         if (!await OwnerCheck.Pass(WinRT.Interop.WindowNative.GetWindowHandle(this), "Export your passwords", always: true)) return;
-        if (await Pickers.Save(this, "Passwords.csv") is not { } file || await App.Core.Try("passwords.exportCSV") is not { } text) return;
-        await File.WriteAllTextAsync(file, text.GetValue<string>());
+        if (await Pickers.Save(this, "Passwords.csv") is not { } file) return;
+        if (await App.Core.Try("passwords.exportCSV") is { } text) await Write(file, text.GetValue<string>()); else await Say("Couldn’t export your passwords", "They couldn’t be read. Start Tuff again, then try once more.");
     }
 }

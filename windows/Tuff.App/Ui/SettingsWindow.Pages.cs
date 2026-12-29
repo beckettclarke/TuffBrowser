@@ -655,7 +655,7 @@ public sealed partial class SettingsWindow
         Footer("Some sites change what they show depending on the browser they think you use. Tuff’s own, which says Edge, is the best match for its engine.");
         Group("Pages", Switch("Show where links go", "At the bottom of the page, while you point at one.", Now.Advanced.LinkPreviews, (s, on) => s.Advanced.LinkPreviews = on));
         Group("Backup & reset",
-            Row("Back up or move your settings", null, Views.Row(8, Button("Import…", ImportSettings), Button("Export…", async () => { if (await Pickers.Save(this, "Tuff Settings.json") is { } path) File.WriteAllText(path, App.Settings.Export()); }))),
+            Row("Back up or move your settings", null, Views.Row(8, Button("Import…", ImportSettings), Button("Export…", async () => { if (await Pickers.Save(this, "Tuff Settings.json") is { } path) await Write(path, App.Settings.Export()); }))),
             Row("Back up everything", "Tabs, spaces, profiles, bookmarks, passwords, extensions and more, in one file.", Link("Backup & Restore", "backup")),
             Row("Reset all settings", "Spaces, tabs and extensions are kept.", Button("Reset…", async () =>
             {
@@ -674,9 +674,18 @@ public sealed partial class SettingsWindow
         if (await Pickers.Open(this, ".json") is not { } path) return;
         var worked = false;
         try { worked = App.Settings.Import(File.ReadAllText(path)); }
-        catch (IOException e) { Log.Write($"Settings: {e.Message}"); }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { await Say("Nothing was imported", e.Message); return; }
         if (worked) Again();
-        else await _prompts.Present(new Prompt { Symbol = "exclamationmark.triangle", Title = "Nothing was imported", Message = "That file isn’t a Tuff settings export.", Confirm = "OK", Cancel = null });
+        else await Say("Nothing was imported", "That file isn’t a Tuff settings export.");
+    }
+
+    private Task Say(string title, string message) => _prompts.Present(new Prompt { Symbol = "exclamationmark.triangle", Title = title, Message = message, Confirm = "OK", Cancel = null });
+
+    /// <summary>A file the user asked for, where they said.</summary>
+    private async Task Write(string file, string text)
+    {
+        try { await File.WriteAllTextAsync(file, text); }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { await Say($"Couldn’t save {Path.GetFileName(file)}", e.Message); }
     }
 
     private void About()
