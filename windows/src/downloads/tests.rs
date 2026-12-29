@@ -631,3 +631,34 @@ fn resume_without_a_validator_does_not_mix_same_size_files() {
     wait_for(&mut d, |d| d.items[0].state == State::Finished);
     assert!(fs::read(path).unwrap() == bytes(0, SIZE, true));
 }
+
+#[test]
+fn history_limit_keeps_older_resumable_downloads() {
+    let dir = tempdir().unwrap();
+    let mut d = manager(&dir);
+    let mut slow = Item::new(
+        "https://example.org/slow",
+        dir.path().join("slow"),
+        false,
+        None,
+    );
+    slow.state = State::Paused;
+    slow.transfer = Some(Transfer::new(&slow.url));
+    let id = slow.id.clone();
+    d.insert(slow);
+    for _ in 0..501 {
+        let mut done = Item::new(
+            "https://example.org/done",
+            dir.path().join("done"),
+            false,
+            None,
+        );
+        done.finish();
+        d.insert(done);
+    }
+    drop(d);
+    let d = manager(&dir);
+    assert_eq!(d.items.len(), 501);
+    assert_eq!(d.items[500].id, id);
+    assert_eq!(d.items[500].state, State::Paused);
+}

@@ -492,7 +492,19 @@ impl Downloads {
         if !self.keep {
             return;
         }
-        let list: Vec<_> = self.items.iter().filter(|i| !i.private).take(500).collect();
+        // The history limit must not strand older partial files on disk.
+        let list: Vec<_> = self
+            .items
+            .iter()
+            .filter(|i| !i.private)
+            .enumerate()
+            .filter(|(index, item)| {
+                *index < 500
+                    || item.transfer.is_some()
+                    || matches!(item.state, State::Running | State::Paused | State::Queued)
+            })
+            .map(|(_, item)| item)
+            .collect();
         save(&self.data.join("downloads.json"), &list);
         self.saved = Instant::now();
     }
