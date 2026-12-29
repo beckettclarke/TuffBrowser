@@ -418,8 +418,9 @@ struct CommandBarView: View {
     }
 
     private func zeroStateSuggestions() -> [Suggestion] {
+        let selected = state.selectedTab
         let recentTabs = state.allTabs
-            .filter { $0 !== state.selectedTab && !$0.showsNewTabPage }
+            .filter { $0 !== selected && !$0.showsNewTabPage }
             .sorted { $0.lastActive > $1.lastActive }
             .prefix(4)
         var items = recentTabs.map { tab in
@@ -517,25 +518,35 @@ struct CommandBarView: View {
         }
 
         let needle = query.lowercased()
-        // In a split, only the current space's tabs can go beside this one.
-        let candidates = mode == .splitTab ? state.allTabs.filter { state.canSplit(with: $0) } : state.allTabs
-        let typed = ByteNeedle(needle)
-        let openTabs = !settings.search.openTabSuggestions ? [] : candidates.filter { tab in
-            tab !== state.selectedTab && !tab.showsNewTabPage
-                && (typed.isIn(tab.displayTitle.lowercased()) || (tab.url.map { typed.isIn($0.absoluteString.lowercased()) } ?? false))
+        lazy var allTabs = state.allTabs
+        // Resolve the selection and panes once per keystroke, not once per candidate.
+        let selected = state.selectedTab
+        let split = mode == .splitTab ? state.visibleSplit : nil
+        let candidates: [Tab]
+        if !settings.search.openTabSuggestions {
+            candidates = []
+        } else if mode == .splitTab {
+            candidates = selected == nil ? [] : state.favorites + state.currentSpace.allPinned + state.currentSpace.tabs
+        } else {
+            candidates = allTabs
         }
-        for tab in openTabs.prefix(2) {
+        let typed = ByteNeedle(needle)
+        var openTabs: [Tab] = []
+        for tab in candidates where tab !== selected && split?.contains(tab.id) != true && !tab.showsNewTabPage {
+            guard typed.isIn(tab.displayTitle.lowercased()) || tab.url.map({ typed.isInCaseInsensitive($0.absoluteString) }) == true else { continue }
+            openTabs.append(tab)
             items.append(Suggestion(
                 id: "tab:" + tab.id.uuidString, kind: .tab(tab.id), title: tab.displayTitle,
                 subtitle: mode == .splitTab ? "Open in Split View" : "Switch to Tab",
                 symbol: mode == .splitTab ? "rectangle.split.2x1" : "rectangle.on.rectangle", icon: tab.favicon
             ))
+            if openTabs.count == 2 { break }
         }
 
         // Tabs closed for being left unviewed, still in the archive.
         var archivedURLs: Set<String> = []
         if settings.search.historySuggestions, !state.isPrivate, needle.count >= 2 {
-            let openNow = Set(state.allTabs.compactMap(\.url))
+            let openNow = Set(allTabs.compactMap(\.url))
             for entry in state.archived(profileID: state.currentProfile.id, query: query, limit: 4)
                 .filter({ !openNow.contains($0.url) }).prefix(2) {
                 archivedURLs.insert(entry.url.absoluteString)
@@ -557,7 +568,7 @@ struct CommandBarView: View {
             }
         }
 
-        var openURLs = Set(openTabs.prefix(2).compactMap { $0.url?.absoluteString }).union(archivedURLs)
+        var openURLs = Set(openTabs.compactMap { $0.url?.absoluteString }).union(archivedURLs)
         let bookmarks = settings.search.bookmarkSuggestions
             ? state.bookmarksProfileID.map { BookmarkStore.shared.search(query, limit: 3, profile: $0) } ?? [] : []
         for bookmark in bookmarks {
