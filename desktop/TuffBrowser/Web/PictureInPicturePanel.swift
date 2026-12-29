@@ -38,6 +38,7 @@ final class PictureInPicturePanel {
 
     private var panel: FloatingPiPPanel?
     var window: NSWindow? { panel }
+    private var rateWork: DispatchWorkItem?
     private var containerView: PiPContainerView?
     private var overlaySpace = SkyLightOverlaySpace()
     private let originSpring = PiPOriginSpring()
@@ -289,10 +290,20 @@ final class PictureInPicturePanel {
         runControl(.volume, value: next)
     }
 
+    /// While the slider is held the video waits for it to settle (`PlaybackSpeed.settling`).
     func setPlaybackRate(_ rate: Double) {
-        guard rate != model.playbackRate else { return }
+        let isNew = rate != model.playbackRate
+        guard isNew || (rateWork != nil && !model.isHoldingSpeed) else { return }
         model.playbackRate = rate
-        runControl(.rate, value: rate)
+        rateWork?.cancel()
+        rateWork = nil
+        guard model.isHoldingSpeed else { return runControl(.rate, value: rate) }
+        let work = DispatchWorkItem { [weak self] in
+            self?.rateWork = nil
+            self?.runControl(.rate, value: rate)
+        }
+        rateWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + PlaybackSpeed.settling, execute: work)
     }
 
     /// Close button (`×`): pauses playback and dismisses PiP without pulling the tab to front.
@@ -1958,9 +1969,10 @@ private struct PiPSpeedCard: View {
                     }
                     .onEnded { value in
                         let isMoving = value.time.timeIntervalSince(lastMoved) < SpeedGlide.pause
-                        send(to: PlaybackSpeed.place(of: PlaybackSpeed.nearest(to: glide.goal)),
-                             thrownAt: isMoving ? Double(value.velocity.width / width) : 0)
+                        let chosen = PlaybackSpeed.nearest(to: glide.goal)
+                        send(to: PlaybackSpeed.place(of: chosen), thrownAt: isMoving ? Double(value.velocity.width / width) : 0)
                         isHeld = false
+                        onRate(chosen)
                     }
             )
         }

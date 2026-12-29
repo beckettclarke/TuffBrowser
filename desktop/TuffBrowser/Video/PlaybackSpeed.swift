@@ -7,6 +7,10 @@ enum PlaybackSpeed {
     static let labelled: [Double] = [0.5, 1, 2, 3]
     static let stops: [Double] = [0.5, 0.75, 1, 1.25, 1.5, 1.75, 2, 2.5, 3]
 
+    /// Each change stops the video for up to 0.4 s in WebKit, so a slider that is being dragged waits
+    /// until it's let go or has been on one stop for this long, in seconds.
+    static let settling = 0.25
+
     /// From 0 to 1. A site can play at a speed that is none of the stops, or beyond the last.
     static func place(of rate: Double) -> Double {
         let last = labelled.count - 1

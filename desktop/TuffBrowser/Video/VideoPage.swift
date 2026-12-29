@@ -540,6 +540,20 @@ enum VideoPage {
         return rate >= named[last] ? 1 : clamp((i + (rate - named[i]) / (named[i + 1] - named[i])) / last, 0, 1);
       };
       const setSpeed = (rate) => { if (rate !== video.playbackRate) video.playbackRate = video.defaultPlaybackRate = rate; };
+      // What a drag has got to, until the video is given it (`PlaybackSpeed.settling`).
+      let chosen = null, choosing;
+      const useChosen = () => {
+        clearTimeout(choosing);
+        if (chosen !== null) setSpeed(chosen);
+        chosen = null;
+      };
+      const choose = (rate) => {
+        if (rate === (chosen ?? video.playbackRate)) return;
+        chosen = rate;
+        clearTimeout(choosing);
+        choosing = setTimeout(useChosen, \#(PlaybackSpeed.settling * 1000));
+        showSpeed();
+      };
       // The knob: with the pointer while it's held, else on a spring to its stop (`SpeedGlide`).
       const glide = { goal: 0, offset: 0, speed: 0, began: -1e9, drawing: false };
       const away = (t) => {
@@ -568,7 +582,7 @@ enum VideoPage {
         setSpeed(by > 0 ? all.find((r) => r > now + .01) || all[all.length - 1] : all.findLast((r) => r < now - .01) || all[0]);
       };
       const showSpeed = () => {
-        const rate = video.playbackRate, text = speedText(rate);
+        const rate = chosen ?? video.playbackRate, text = speedText(rate);
         document.querySelectorAll('.speed').forEach((b) => { b.textContent = text; });
         speeds.querySelector('b').textContent = text;
         el('normal').disabled = rate === 1;
@@ -720,7 +734,7 @@ enum VideoPage {
         trail.push({ now, at });
         if (pressed) sendKnob(at);
         else { glide.goal = at; drawKnob(); }
-        setSpeed(stops.reduce((a, b) => Math.abs(b[1] - at) < Math.abs(a[1] - at) ? b : a)[0]);
+        choose(stops.reduce((a, b) => Math.abs(b[1] - at) < Math.abs(a[1] - at) ? b : a)[0]);
       };
       slide.addEventListener('pointerdown', (e) => { if (!e.button) { slide.focus({ preventScroll: true }); slideTo(e, true); } });
       slide.addEventListener('pointermove', (e) => { if (slide.classList.contains('held')) slideTo(e); });
@@ -728,6 +742,7 @@ enum VideoPage {
         const first = trail[0], last = trail[trail.length - 1];
         const moving = last && last.now > first.now && performance.now() - last.now < \#(SpeedGlide.pause * 1000);
         slide.classList.remove('held');
+        useChosen();
         sendKnob(placeOf(video.playbackRate), moving ? (last.at - first.at) / (last.now - first.now) * 1000 : 0);
         showSpeed();
       });
