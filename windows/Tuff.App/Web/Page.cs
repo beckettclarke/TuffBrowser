@@ -244,7 +244,7 @@ public sealed class Page
     {
         core.NavigationStarting += (_, e) => Starting(e);
         core.SourceChanged += (_, e) => SourceChanged(core, e.IsNewDocument);
-        core.ContentLoading += (_, e) => { if (_jump is not null && e.NavigationId == _jumpBy) { (_landed, _jump, _jumpBy) = (_jump, null, null); HistoryMoved(); } if (e.IsErrorPage) _errorPage = e.NavigationId; else Recovered(core); Translation.Moved(); Mod(isStart: true); if (!e.IsErrorPage) _upgraded = null; Card.Progress(0.45); };
+        core.ContentLoading += (_, e) => { (Dialogs, BlocksDialogs) = (0, false); if (_jump is not null && e.NavigationId == _jumpBy) { (_landed, _jump, _jumpBy) = (_jump, null, null); HistoryMoved(); } if (e.IsErrorPage) _errorPage = e.NavigationId; else Recovered(core); Translation.Moved(); Mod(isStart: true); if (!e.IsErrorPage) _upgraded = null; Card.Progress(0.45); };
         core.DOMContentLoaded += (_, _) =>
         {
             Card.Progress(0.8);
@@ -669,6 +669,10 @@ public sealed class Page
         await Task.Yield();
         return (await all).Max() switch { >= 2 => Typed.Fields, 1 => Typed.Editor, _ => Typed.Nothing };
     }
+
+    /// <summary>How many times it has put up an `alert` or the like since it loaded, and whether the user wants no more of them.</summary>
+    public int Dialogs { get; set; }
+    public bool BlocksDialogs { get; set; }
 
     /// <summary>Waits till the user can see the page, for a question of its own: over another tab it would seem to be that one's. False when it's gone.</summary>
     public async Task<bool> Shown()

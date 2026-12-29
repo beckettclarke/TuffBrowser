@@ -9,12 +9,14 @@ public static class PageDialogs
     /// <summary>One from a tab out of sight waits till the user goes there. Only leaving the page brings it to the front, as that's something the user just did.</summary>
     public static async Task Script(Page page, CoreWebView2ScriptDialogOpeningEventArgs e)
     {
+        // Answered as if cancelled, except that it may be left.
+        if (page.BlocksDialogs) { if (e.Kind == CoreWebView2ScriptDialogKind.Beforeunload) e.Accept(); return; }
         var deferral = e.GetDeferral();
         try
         {
             if (e.Kind == CoreWebView2ScriptDialogKind.Beforeunload) { if (page.Window.Peeked != page && !page.Window.Browser.VisibleTabs.Contains(page.Tab)) page.Window.Browser.Select(page.Tab); }
-            else if (!await page.Shown()) return;
-            await Ask(page.Window, Addresses.DisplayHost(e.Uri), page.Tab.FaviconUrl, e);
+            else if (!await page.Shown() || page.BlocksDialogs) return;
+            await Ask(page.Window, Addresses.DisplayHost(e.Uri), page.Tab.FaviconUrl, e, page);
         }
         catch (Exception x) when (IsGone(x)) { }
         finally { Finish(deferral); }
@@ -38,7 +40,7 @@ public static class PageDialogs
 
     private static bool IsGone(Exception e) => e is System.Runtime.InteropServices.COMException or InvalidOperationException;
 
-    private static async Task Ask(MainWindow window, string who, string? icon, CoreWebView2ScriptDialogOpeningEventArgs e)
+    private static async Task Ask(MainWindow window, string who, string? icon, CoreWebView2ScriptDialogOpeningEventArgs e, Page? page = null)
     {
         var message = e.Message.Length > 3000 ? e.Message[..3000] + "…" : e.Message;
         if (e.Kind == CoreWebView2ScriptDialogKind.Beforeunload)
@@ -51,7 +53,9 @@ public static class PageDialogs
             Symbol = "bubble.left", IconUrl = icon, Title = $"{who} says", Message = message, Confirm = "OK",
             Cancel = e.Kind == CoreWebView2ScriptDialogKind.Alert ? null : "Cancel",
             Fields = e.Kind == CoreWebView2ScriptDialogKind.Prompt ? [new("", e.DefaultText)] : [],
+            Checkbox = page is not null && ++page.Dialogs > 1 ? "Don’t let this page show more dialogs" : null,
         });
+        if (result.Checked && page is not null) page.BlocksDialogs = true;
         if (!result.Confirmed) return;
         if (result.Fields.Length > 0) e.ResultText = result.Fields[0];
         e.Accept();
