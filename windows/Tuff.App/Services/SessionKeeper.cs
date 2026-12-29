@@ -201,12 +201,14 @@ public static class Housekeeping
             _ = App.Extensions.Refresh();
             _ = Devices.Refresh();
             _ = SessionCookies.Save();
-            var browser = App.MainBrowser;
-            List<Tab> untouched = [];
-            foreach (var tab in browser.TabsToArchive(now)) if (await Typed(tab) == Page.Typed.Nothing) untouched.Add(tab);
-            // Something may have started in one, or the user gone to it, while they were asked.
-            var still = browser.TabsToArchive(now);
-            browser.Archive([.. untouched.Where(still.Contains)], now);
+            foreach (var browser in App.BrowserWindows.Select(w => w.Browser).Where(b => !b.IsPrivate).Append(App.MainBrowser).Distinct().ToList())
+            {
+                List<Tab> untouched = [];
+                foreach (var tab in browser.TabsToArchive(now)) if (await Typed(tab) == Page.Typed.Nothing) untouched.Add(tab);
+                // Something may have started in one, or the user gone to it, while they were asked.
+                var still = browser.TabsToArchive(now);
+                browser.Archive([.. untouched.Where(still.Contains)], now, App.MainBrowser);
+            }
             foreach (var window in App.Windows.ToList())
                 foreach (var tab in window.Browser.TabsToUnload(now))
                 {

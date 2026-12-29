@@ -201,6 +201,21 @@ public class BrowserTests
     }
 
     [Fact]
+    public void AnotherWindowsIdleTabsGoInTheMainOnesArchive()
+    {
+        var other = new Browser(() => _settings);
+        other.Adopt(_browser.Profiles);
+        var tab = other.NewTab("https://a.example/");
+        var said = 0;
+        _browser.Changed += () => said++;
+        other.Archive([tab], DateTimeOffset.UtcNow, _browser);
+        Assert.Empty(other.AllTabs);
+        Assert.Empty(other.ArchivedTabs);
+        Assert.Equal(1, said);
+        Assert.Equal(tab.Url, _browser.ReopenArchived(_browser.ArchivedTabs[0]).Url);
+    }
+
+    [Fact]
     public void TabsBesideAnotherAreNotIdle()
     {
         var a = Open("a"); var b = Open("b"); Open("c");

@@ -848,9 +848,12 @@ public sealed class Browser
     }
 
     /// <summary>Closes tabs and puts them in the archive, and drops what's been there 30 days.</summary>
-    public void Archive(IReadOnlyList<Tab> tabs, DateTimeOffset now)
+    /// <param name="keeper">Whose archive: the main window's for all, as the history page shows that one.</param>
+    public void Archive(IReadOnlyList<Tab> tabs, DateTimeOffset now, Browser? keeper = null)
     {
-        ArchivedTabs.RemoveAll(t => now - t.ClosedAt > ArchiveKeptFor);
+        keeper ??= this;
+        var count = keeper.ArchivedTabs.Count;
+        keeper.ArchivedTabs.RemoveAll(t => now - t.ClosedAt > ArchiveKeptFor);
         Batch(() =>
         {
             foreach (var tab in tabs)
@@ -859,9 +862,10 @@ public sealed class Browser
                 var archived = new ClosedTab { Url = tab.Url, Title = tab.DisplayTitle, SpaceId = space.Id, ProfileId = space.ProfileId, ClosedAt = now, History = tab.History.Take() };
                 Close(tab, record: false, CloseReason.Idle);
                 // Not when something in it kept it open.
-                if (SectionOf(tab) is null && !tab.IsBlank) ArchivedTabs.Add(archived);
+                if (SectionOf(tab) is null && !tab.IsBlank) keeper.ArchivedTabs.Add(archived);
             }
         });
-        if (ArchivedTabs.Count > ArchiveLimit) ArchivedTabs.RemoveRange(0, ArchivedTabs.Count - ArchiveLimit);
+        if (keeper.ArchivedTabs.Count > ArchiveLimit) keeper.ArchivedTabs.RemoveRange(0, keeper.ArchivedTabs.Count - ArchiveLimit);
+        if (keeper != this && keeper.ArchivedTabs.Count != count) keeper.Notify();
     }
 }
