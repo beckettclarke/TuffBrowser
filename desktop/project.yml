@@ -92,6 +92,10 @@ targets:
             CFBundleTypeRole: Viewer
             LSHandlerRank: Alternate
             LSItemContentTypes: [public.json]
+          - CFBundleTypeName: Email message
+            CFBundleTypeRole: Viewer
+            LSHandlerRank: Alternate
+            LSItemContentTypes: [com.apple.mail.email]
           - CFBundleTypeName: BitTorrent file
             CFBundleTypeRole: Viewer
             LSHandlerRank: Alternate

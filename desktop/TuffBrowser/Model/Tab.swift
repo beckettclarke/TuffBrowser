@@ -178,16 +178,20 @@ final class Tab: NSObject, Identifiable {
     @ObservationIgnored var mainResponseSeen = false
     /// How the last main-frame navigation started (a Reload fetches a PDF again).
     @ObservationIgnored var lastMainNavigationType: WKNavigationType = .other
-    /// Active rendered text file kind (`.markdown`, `.json`, `.text`), if this tab is showing one.
+    /// Active rendered file kind (`.markdown`, `.json`, `.text`, `.mail`), if this tab is showing one.
     @ObservationIgnored var renderedFileKind: RenderedFileKind?
     /// True while the tab is displaying a rendered Markdown document.
     var showingMarkdown: Bool { renderedFileKind == .markdown }
-    /// True while the tab is displaying a rendered Markdown, JSON, or plain-text document.
+    /// True while the tab is displaying a rendered Markdown, JSON, plain-text or email document.
     var showingRenderedFile: Bool { renderedFileKind != nil }
     /// URL key (`Tab.markdownKey`) and kind being committed via `loadSimulatedRequest`.
     @ObservationIgnored var committingRenderedFile: (key: String, kind: RenderedFileKind)?
     /// URL keys this tab has rendered as Markdown/JSON/text, so back/forward cache restores recognize them.
     @ObservationIgnored var renderedFileKeys: [String: RenderedFileKind] = [:]
+    /// The emails this tab's pages show, by URL key: one in the back / forward list may come back.
+    @ObservationIgnored var mails: [String: MailFile] = [:]
+    /// The email on show, if that is what this tab's page is (`Tab+Mail`).
+    var mail: MailFile? { renderedFileKind == .mail ? webView?.url.flatMap { mails[Self.markdownKey($0)] } : nil }
     /// The video on Tuff's own page, if that is what this tab shows (`Tab+Video`).
     @ObservationIgnored var video: VideoSource?
     /// Every video this tab's pages play, by URL key: one in the back / forward list may come back.
@@ -864,6 +868,7 @@ final class Tab: NSObject, Identifiable {
         cancelPendingMarkdown()
         renderedFileKind = nil
         committingRenderedFile = nil
+        mails.removeAll()
         forgetVideos()
         closeReader(focus: false)
         if isFullScreen { FullScreenBanner.shared.hide(for: self) }

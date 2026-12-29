@@ -2,16 +2,18 @@ import AppKit
 import Foundation
 import WebKit
 
-/// Text-based file formats Tuff renders directly as styled HTML pages in a tab.
+/// File formats Tuff renders directly as styled HTML pages in a tab.
 enum RenderedFileKind: Equatable {
     case markdown
     case json
     case text
+    case mail
 
     static func of(localURL url: URL) -> RenderedFileKind? {
         guard url.isFileURL else { return nil }
         if MarkdownRenderer.isMarkdownURL(url) { return .markdown }
         if JSONRenderer.isJSONURL(url) { return .json }
+        if MailRenderer.isMailURL(url) { return .mail }
         if TextRenderer.isTextURL(url) { return .text }
         return nil
     }
@@ -24,6 +26,7 @@ enum RenderedFileKind: Equatable {
         }
         if MarkdownRenderer.isMarkdownResponse(response) { return .markdown }
         if JSONRenderer.isJSONResponse(response) { return .json }
+        if MailRenderer.isMailResponse(response) { return .mail }
         if TextRenderer.isTextResponse(response) { return .text }
         return nil
     }
@@ -33,6 +36,7 @@ enum RenderedFileKind: Equatable {
         case .markdown: MarkdownRenderer.favicon
         case .json: JSONRenderer.favicon
         case .text: TextRenderer.favicon
+        case .mail: MailRenderer.favicon
         }
     }
 
@@ -41,6 +45,7 @@ enum RenderedFileKind: Equatable {
         case .markdown: "doc.text.fill"
         case .json: "curlybraces"
         case .text: "doc.plaintext.fill"
+        case .mail: "envelope.fill"
         }
     }
 
@@ -49,6 +54,8 @@ enum RenderedFileKind: Equatable {
         case .markdown: "__tuffMarkdownUpdate"
         case .json: "__tuffJSONUpdate"
         case .text: "__tuffTextUpdate"
+        // Never updated in place: a saved email doesn't change.
+        case .mail: ""
         }
     }
 
@@ -57,6 +64,7 @@ enum RenderedFileKind: Equatable {
         case .markdown: "md"
         case .json: "json"
         case .text: "txt"
+        case .mail: "eml"
         }
     }
 
@@ -65,6 +73,7 @@ enum RenderedFileKind: Equatable {
         case .markdown: MarkdownRenderer.pageHTML(for: text, url: url, accentHex: accentHex)
         case .json: JSONRenderer.pageHTML(for: text, url: url, accentHex: accentHex)
         case .text: TextRenderer.pageHTML(for: text, url: url, accentHex: accentHex)
+        case .mail: Self.mailPage(Data(text.utf8), url: url, accentHex: accentHex).html
         }
     }
 
@@ -74,6 +83,7 @@ enum RenderedFileKind: Equatable {
         case .markdown: MarkdownRenderer.updatePayload(for: text, url: url)
         case .json: JSONRenderer.updatePayload(for: text, url: url)
         case .text: TextRenderer.updatePayload(for: text, url: url)
+        case .mail: nil
         }
     }
 
@@ -86,9 +96,20 @@ enum RenderedFileKind: Equatable {
     static let maxSourceBytes = 10 * 1024 * 1024
 
     /// This kind's limit: JSON's viewer costs more a megabyte, so it stops sooner
-    /// (`JSONRenderer.maxRenderBytes`).
+    /// (`JSONRenderer.maxRenderBytes`). An email is mostly attachments, which aren't rendered.
     var maxSourceBytes: Int {
-        self == .json ? JSONRenderer.maxRenderBytes : Self.maxSourceBytes
+        switch self {
+        case .json: JSONRenderer.maxRenderBytes
+        case .mail: MailRenderer.maxSourceBytes
+        case .markdown, .text: Self.maxSourceBytes
+        }
+    }
+
+    private static func mailPage(_ data: Data, url: URL, accentHex: String) -> (html: String, file: MailFile) {
+        let message = MailMessage(data)
+        let content = message.content()
+        let file = MailFile(url: url, data: data, content: content)
+        return (MailRenderer.pageHTML(for: message, content: content, url: url, accentHex: accentHex, token: file.token), file)
     }
 
     /// What the file in `data` becomes: the page, an in-place update for ⌘R (`inPlace`), or, past
@@ -96,6 +117,11 @@ enum RenderedFileKind: Equatable {
     func render(_ data: Data, url: URL, textEncodingName: String?, accentHex: String, inPlace: Bool) -> RenderedFileResult {
         if data.count > maxSourceBytes {
             return .plain(data, charset: Self.charset(of: data, textEncodingName: textEncodingName))
+        }
+        // An email's parts each have a character set of their own.
+        if self == .mail {
+            let (html, file) = Self.mailPage(data, url: url, accentHex: accentHex)
+            return .mail(html, file)
         }
         let text = MarkdownRenderer.decodeText(data, textEncodingName: textEncodingName)
         if inPlace, let payload = updatePayload(for: text, url: url) {
@@ -114,20 +140,22 @@ enum RenderedFileKind: Equatable {
     }
 }
 
-/// A Markdown, JSON or text file made ready for its tab (`RenderedFileKind.render`).
+/// A Markdown, JSON, text or email file made ready for its tab (`RenderedFileKind.render`).
 enum RenderedFileResult {
     /// The whole page.
     case page(String)
+    /// The whole page of an email, and the email for its attachments.
+    case mail(String, MailFile)
     /// An update for the page already showing; `page` builds the whole page if it can't be used.
     case update([String: Any], page: () -> String)
     /// Too big to render: the file's bytes, for WebKit's own plain-text display.
     case plain(Data, charset: String)
 }
 
-/// Handles opening local (`file://`) and remote (`http(s)://`) Markdown, JSON, and plain-text
-/// documents in a tab.
+/// Handles opening local (`file://`) and remote (`http(s)://`) Markdown, JSON, plain-text and
+/// email documents in a tab.
 ///
-/// 1. Local `.md`, `.json`, and `.txt` files are intercepted before WebKit displays raw text (or
+/// 1. Local `.md`, `.json`, `.txt` and `.eml` files are intercepted before WebKit displays raw text (or
 ///    rejects cross-file links), read off the main thread, rendered to HTML, and committed at the
 ///    file's own `file://` URL via `loadSimulatedRequest`.
 /// 2. Remote Markdown, JSON, and plain-text responses are turned into a one-shot `WKDownload`
@@ -317,6 +345,9 @@ extension Tab {
     private func show(_ result: RenderedFileResult, kind: RenderedFileKind, url: URL, in webView: WKWebView, generation gen: Int) {
         switch result {
         case .page(let html):
+            commitRenderedFilePage(Data(html.utf8), kind: kind, url: url, in: webView)
+        case .mail(let html, let file):
+            mails[Self.markdownKey(url)] = file
             commitRenderedFilePage(Data(html.utf8), kind: kind, url: url, in: webView)
         case .plain(let data, let charset):
             commitRenderedFilePage(data, contentType: "text/plain; charset=\(charset)", kind: kind, url: url, in: webView)

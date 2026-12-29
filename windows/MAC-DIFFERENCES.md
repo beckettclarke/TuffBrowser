@@ -49,6 +49,7 @@ them out, were closed on 29 December 2026 on a Mac: they compile and the model's
 - [x] Image viewer, with everything the Mac's has. HEIC, TIFF and JPEG XL pictures download instead: Chromium doesn't show them.
 - [x] Saving any page's image as WebP, PNG or JPEG from its right-click menu
 - [x] Markdown, JSON and text viewers: the Mac's own pages, also for files on websites. An Office document opens in the app Windows has for it (PLAN.md).
+- [ ] Email files (`.eml`): `MailMessage` and `MailRenderer` compile in tuff-core, but `viewer.page` passes text and an email needs its bytes; saving attachments needs an answer to `tuffMail`
 - [x] Translation inside the page and on the device: Mozilla's Bergamot models (what Firefox uses), downloaded once per language, in place of Apple's; Google Translate when the user chooses it
 - [~] Page summary and "ask about this page": Apple's model on the device has no equal Tuff can use. Windows' own (Copilot+ PCs) is only for packaged apps with an access token from Microsoft, and the Summarizer in WebView2 159 never says whether it can work (tried). The button is hidden
 - [x] Speech to text, read on this PC by Whisper (60 MB, downloaded once after asking) rather than Windows' recogniser, which needs Windows' online speech setting and can't be told which microphone to use; the microphones have the same order in settings

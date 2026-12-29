@@ -674,6 +674,7 @@ enum WebEngine {
         PageSpeech.install(into: controller)
         PageDevices.install(into: controller)
         VideoPageHandler.install(into: controller)
+        MailPageHandler.install(into: controller)
         LiveFavicon.install(into: controller)
         WebAppBadge.install(into: controller)
         PopupBlocker.install(into: controller)

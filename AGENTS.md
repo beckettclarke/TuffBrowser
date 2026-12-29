@@ -465,6 +465,18 @@ Examples:
   (plain http) is downloaded by WebKit first.
 - Window snapshots (`snap`, `snapall`) show the picture black at times; the page has it. A web view in no window (unit tests) never loads a video.
 
+## Email files
+
+- An `.eml` file or a `message/rfc822` response opens in the viewer system Markdown, JSON and text share (`RenderedFileKind.mail` in `Web/Tab+Markdown.swift`):
+  `Viewers/MailMessage.swift` reads it, `Viewers/MailRenderer.swift` draws it, `Web/Tab+Mail.swift` saves attachments. The first two also compile for Windows.
+- **An email's HTML is never part of the page**, which has the address of the file or website it came from. It's written into a frame with no `allow-scripts`
+  under a policy of its own, and web pictures wait for "Load pictures" (they tell the sender it was opened). The page's `tidy` is for looks: the frame has to
+  hold without it, so never loosen the sandbox or the policy to make a message look right.
+- The parser works on bytes (each part has its own character set), decodes parts only when asked, and limits depth, parts and headers. After a change run
+  `MailTests` (`testDamagedFiles` is a small fuzz) and time it on something hostile: a string search repeated per part took 17 s once.
+- WebKit calls no event listeners in a frame without scripts, so the page measures the message on timers (`watch`).
+- An email on disk is read again when an attachment is saved, never kept mapped: a mapped file that gets shorter crashes the app.
+
 ## Web apps
 
 - `WebApps/`: File → Install Page as App… (also the right-click card and command bar) makes the page an app
