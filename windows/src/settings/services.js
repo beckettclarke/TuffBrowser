@@ -129,17 +129,17 @@ async function spacePage() {
       ...profiles.map((p, i) =>
         row(
           p.name,
-          i === 0 ? "The first profile can’t be deleted." : "Separate history, sign-ins and favourites.",
+          i === 0 ? "The first profile can’t be removed." : "Separate history, sign-ins and favourites.",
           button("Rename…", () => editProfile(p)),
           i > 0 &&
             button(
-              "Delete…",
+              "Remove…",
               async () => {
                 if (
                   await confirmAction(
-                    "Delete “" + p.name + "”?",
-                    "Its browsing data will be removed. Its spaces move to the first profile.",
-                    "Delete",
+                    "Remove “" + p.name + "” from this window?",
+                    "Its spaces move to the first profile. Saved history and site data stay on this PC.",
+                    "Remove",
                   )
                 )
                   await change("profiles.remove", { id: p.id });

@@ -295,6 +295,8 @@ fn settings_space_and_profile_edits_keep_the_current_space() {
     assert_eq!(b.ui()["currentSpace"], 0);
     assert_eq!(b.ui()["spaces"][0]["colorHex"], "#010203");
     assert_eq!(b.all_tabs()[0]["profile"], work);
+    assert!(!b.action("profiles.remove", &json!({"id":first})));
+    assert_eq!(b.profiles.len(), 2);
     action(&mut b, "profiles.remove", json!({"id":work}));
     assert_eq!(b.profile(), first);
     assert_eq!(b.selected(), Some(tab));

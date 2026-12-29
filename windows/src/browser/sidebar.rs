@@ -388,17 +388,11 @@ impl Browser {
                 }
             }
             "deleteProfile" | "profiles.remove" => {
-                let Some(id) = id.filter(|id| self.profiles.iter().any(|p| p.id == *id)) else {
-                    return false;
-                };
-                let Some(other) = self
-                    .profiles
-                    .iter()
-                    .find(|p| p.id != id)
-                    .map(|p| p.id.clone())
+                let Some(id) = id.filter(|id| self.profiles.iter().skip(1).any(|p| p.id == *id))
                 else {
                     return false;
                 };
+                let other = self.profiles[0].id.clone();
                 self.forget(id, Some(&other));
                 for i in 0..self.spaces.len() {
                     if self.spaces[i].profile == id {
