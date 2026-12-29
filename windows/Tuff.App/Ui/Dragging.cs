@@ -25,7 +25,7 @@ public abstract partial class DragRow : PlainButton
 {
     private readonly MainWindow _from;
     private Point? _pressed;
-    private bool _dragging;
+    private bool _dragging, _releasing;
     public double Indent { get; protected set; }
     public abstract PinnedItem Item { get; }
 
@@ -63,8 +63,10 @@ public abstract partial class DragRow : PlainButton
     {
         var wasDragging = _dragging;
         _pressed = null;
-        base.OnPointerReleased(e);  // This is where the click comes from.
-        _dragging = false;
+        // This is where the click comes from, and where the row lets go of the pointer, which isn't losing it.
+        _releasing = true;
+        base.OnPointerReleased(e);
+        _dragging = _releasing = false;
         if (!wasDragging) return;
         Opacity = 1;
         TabDrag.Move(e.GetCurrentPoint(null).Position);
@@ -75,7 +77,7 @@ public abstract partial class DragRow : PlainButton
     {
         base.OnPointerCaptureLost(e);
         _pressed = null;
-        if (!_dragging) return;
+        if (!_dragging || _releasing) return;
         Opacity = 1;
         TabDrag.End(drops: false);
     }
