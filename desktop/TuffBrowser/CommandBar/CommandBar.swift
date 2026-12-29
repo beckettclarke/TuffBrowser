@@ -383,11 +383,7 @@ struct CommandBarView: View {
             NSPasteboard.general.setString(value, forType: .string)
             state.show(Toast(symbol: "doc.on.doc", text: "Copied \(display)"))
         case .archived(let id):
-            if mode == .splitTab, let tab = state.restoreArchived(id: id) {
-                state.split(with: tab)
-            } else {
-                state.restoreArchived(id: id)
-            }
+            state.restoreArchived(id: id, inSplit: mode == .splitTab)
         case .action(let action):
             // After the bar has gone, so a command that opens it again (New Split View) can.
             DispatchQueue.main.async { action.run() }

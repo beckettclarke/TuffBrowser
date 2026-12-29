@@ -37,8 +37,19 @@ extension BrowserState {
     /// Opens an archived tab again in its space (or the current one, if that space is gone),
     /// takes it out of the archive, and shows it.
     @discardableResult
-    func restoreArchived(id: UUID) -> Tab? {
+    func restoreArchived(id: UUID, inSplit: Bool = false) -> Tab? {
         guard let index = archivedTabs.firstIndex(where: { $0.id == id }) else { return nil }
+        // A split belongs to the page already showing. Selecting the restored tab first
+        // would leave it trying to split with itself.
+        if inSplit, let current = selectedTab {
+            let entry = archivedTabs[index]
+            let owner = entry.profileID ?? spaces.first { $0.id == entry.spaceID }?.profileID
+            guard owner == currentProfile.id else { return nil }
+            archivedTabs.remove(at: index)
+            let tab = newTab(url: entry.url, select: false, in: currentSpace, beside: current)
+            split(with: tab)
+            return tab
+        }
         guard let space = reopeningSpace(original: archivedTabs[index].spaceID, owner: archivedTabs[index].profileID) else { return nil }
         let entry = archivedTabs.remove(at: index)
         if space !== currentSpace, let i = spaces.firstIndex(where: { $0 === space }) { switchSpace(to: i) }

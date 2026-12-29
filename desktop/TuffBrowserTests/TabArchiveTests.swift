@@ -58,6 +58,24 @@ final class TabArchiveTests: XCTestCase {
         XCTAssertTrue(moved.tabs.isEmpty)
     }
 
+    @MainActor
+    func testOpeningArchivedTabInSplitKeepsTheCurrentPage() throws {
+        let window = BrowserState.makeWindow(from: .shared)
+        defer { window.tearDownAll() }
+        window.profiles = [Profile(id: window.currentSpace.profileID, name: "Personal", icon: "person")]
+        let current = window.newTab(url: nil)
+        let original = window.addSpace(select: false)
+        let tab = Tab(url: URL(string: "about:blank"))
+        original.tabs = [tab]
+        window.archive(tab)
+        window.close(tab, force: true)
+        let entry = try XCTUnwrap(window.archivedTabs.first)
+        let restored = try XCTUnwrap(window.restoreArchived(id: entry.id, inSplit: true))
+        XCTAssertEqual(window.visibleSplit?.tabs, [current.id, restored.id])
+        XCTAssertTrue(window.archivedTabs.isEmpty)
+        XCTAssertTrue(original.tabs.isEmpty)
+    }
+
     func testPruneDropsTabsOlderThanThirtyDays() {
         let now = Date()
         let list = [entry(45, now: now), entry(31, now: now), entry(29, now: now), entry(1, now: now)]
