@@ -123,7 +123,18 @@ public static class Backups
                 }
                 if (path.EndsWith(".json", StringComparison.Ordinal)) JsonNode.Parse(File.ReadAllBytes(source));
                 Directory.CreateDirectory(Path.GetDirectoryName(Path.Combine(files, path))!);
-                if (File.Exists(source)) File.Copy(source, Path.Combine(files, path)); else Directory.Move(source, Path.Combine(files, path));
+                if (File.Exists(source)) File.Copy(source, Path.Combine(files, path));
+                else
+                {
+                    // Copied: if something else in the backup is wrong, the user can leave that out and try again.
+                    Directory.CreateDirectory(Path.Combine(files, path));
+                    foreach (var one in Directory.EnumerateFiles(source, "*", SearchOption.AllDirectories))
+                    {
+                        var to = Path.Combine(files, path, Path.GetRelativePath(source, one));
+                        Directory.CreateDirectory(Path.GetDirectoryName(to)!);
+                        File.Copy(one, to);
+                    }
+                }
                 plan.Replace.Add(path);
                 plan.Present.Add(path);
             }
@@ -134,11 +145,14 @@ public static class Backups
                 // Windows' own copies of the keys, which open only what's replaced.
                 plan.Replace.AddRange(["passwords.protected", "autofill.protected"]);
             }
-            foreach (var item in items)
+            await Task.Run(() =>
             {
-                foreach (var path in item.Shared()) if (path != "session.json") Take(path, "files");
-                if (isMine) foreach (var path in item == BackupItem.Extensions ? ExtensionFiles(backup.File("windows")).Union(ExtensionFiles(Root)) : item.Own()) Take(path, "windows");
-            }
+                foreach (var item in items)
+                {
+                    foreach (var path in item.Shared()) if (path != "session.json") Take(path, "files");
+                    if (isMine) foreach (var path in item == BackupItem.Extensions ? ExtensionFiles(backup.File("windows")).Union(ExtensionFiles(Root)) : item.Own()) Take(path, "windows");
+                }
+            });
             if (items.Contains(BackupItem.Settings))
                 Put("settings.json", System.Text.Encoding.UTF8.GetBytes(SettingsStore.Merged(App.Settings.Current, File.ReadAllText(backup.File("settings.json"))) is { } settings ? SettingsStore.Text(settings) : throw new BackupException("The settings in this backup can’t be read.")));
             if (items.Contains(BackupItem.Spaces))
@@ -168,7 +182,8 @@ public static class Backups
         }
         catch (Exception e)
         {
-            Directory.Delete(Pending, true);
+            // Without its plan, what's left there is never used.
+            try { Directory.Delete(Pending, true); } catch (Exception left) when (left is IOException or UnauthorizedAccessException) { Log.Write($"A restore that wasn’t: {left.Message}"); }
             if (e is JsonException or FileNotFoundException or DirectoryNotFoundException) throw new BackupException("Part of this backup is missing or damaged. Nothing was restored.");
             throw;
         }

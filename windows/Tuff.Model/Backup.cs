@@ -177,8 +177,8 @@ public static class BackupCrypto
 /// <summary>An unpacked backup, in a folder of its own.</summary>
 public sealed record OpenedBackup(BackupManifest Manifest, string Folder)
 {
-    public string File(string path) => Path.Combine(Folder, path.Replace('/', '\\'));
-    public void Discard() { try { Directory.Delete(Folder, true); } catch (IOException) { } }
+    public string File(string path) => Path.Combine(Folder, path.Replace('/', Path.DirectorySeparatorChar));
+    public void Discard() { try { Directory.Delete(Folder, true); } catch (Exception e) when (e is IOException or UnauthorizedAccessException) { } }
 
     public static byte[] Pack(string folder)
     {
@@ -206,7 +206,7 @@ public sealed record OpenedBackup(BackupManifest Manifest, string Folder)
                     if (kind is not (0 or 0x8000 or 0x4000) || entry.FullName.Contains(':') || parts[0].Length == 0 || parts.Contains("..")) throw BackupException.NotABackup;
                     if (entry.Name.Length == 0 || parts[0] == "__MACOSX") continue;
                     var target = Path.GetFullPath(Path.Combine(folder, Path.Combine(parts)));
-                    if (!target.StartsWith(folder + "\\", StringComparison.Ordinal)) throw BackupException.NotABackup;
+                    if (!target.StartsWith(folder + Path.DirectorySeparatorChar, StringComparison.Ordinal)) throw BackupException.NotABackup;
                     Directory.CreateDirectory(Path.GetDirectoryName(target)!);
                     entry.ExtractToFile(target);
                 }
@@ -217,7 +217,7 @@ public sealed record OpenedBackup(BackupManifest Manifest, string Folder)
         }
         catch (Exception e)
         {
-            try { Directory.Delete(folder, true); } catch (IOException) { }
+            try { Directory.Delete(folder, true); } catch (Exception left) when (left is IOException or UnauthorizedAccessException) { }
             if (e is BackupException) throw;
             if (e is IOException or InvalidDataException or JsonException or NotSupportedException or ArgumentException or UnauthorizedAccessException) throw BackupException.NotABackup;
             throw;
