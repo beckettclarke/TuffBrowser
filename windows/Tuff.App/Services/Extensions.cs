@@ -192,7 +192,7 @@ public sealed partial class Extensions
             window.Toast("exclamationmark.triangle", e.StatusCode is null ? "The store didn’t answer. Check your connection." : "The store doesn’t have this extension for Tuff");
         }
         catch (TaskCanceledException) { window.Toast("exclamationmark.triangle", "The store took too long to answer"); }
-        catch (Exception e) when (e is ExtensionException or IOException or UnauthorizedAccessException or JsonException) { window.Toast("exclamationmark.triangle", e.Message); }
+        catch (Exception e) { Failed(e, window); }
         finally { _one.Release(); _adding.Remove(id); }
     }
 
@@ -204,6 +204,12 @@ public sealed partial class Extensions
         window.Closed += Closed;
         try { return await await Task.WhenAny(window.Prompts.Present(prompt), closed.Task); }
         finally { window.Closed -= Closed; }
+    }
+
+    private static void Failed(Exception e, MainWindow window)
+    {
+        Log.Write($"Extensions: {e}");
+        window.Toast("exclamationmark.triangle", e is ExtensionException or IOException or UnauthorizedAccessException ? e.Message : "Tuff can’t read this extension");
     }
 
     /// <summary>The ones from a Mac's backup that aren't here, from their stores.</summary>
@@ -230,7 +236,7 @@ public sealed partial class Extensions
             }
             await Add(Unpack, null, ExtensionSource.Unpacked, path, window);
         }
-        catch (Exception e) when (e is ExtensionException or IOException or UnauthorizedAccessException or FormatException) { window.Toast("exclamationmark.triangle", e.Message); }
+        catch (Exception e) { Failed(e, window); }
         finally { _one.Release(); }
     }
 
