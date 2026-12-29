@@ -15,6 +15,15 @@ fn take(v: &mut Value, k: &str) -> Value {
         .unwrap_or_default()
 }
 
+// A damaged label or icon should not discard the whole subtree it describes.
+fn text_fields(v: &mut Value, fields: &[&str]) {
+    for field in fields {
+        if v.get(field).is_some_and(|value| !value.is_string()) {
+            take(v, field);
+        }
+    }
+}
+
 fn list(v: &mut Value, tree: &str, flat: &str) -> Vec<Value> {
     let ordered = take(v, tree);
     let tabs = take(v, flat);
@@ -81,6 +90,7 @@ impl Browser {
             if claim(&mut profile, &mut seen).is_none() {
                 continue;
             }
+            text_fields(&mut profile, &["name", "icon"]);
             let favorites = objects(take(&mut profile, "favorites"));
             let Ok(mut p) = serde_json::from_value::<Profile>(profile) else {
                 continue;
@@ -109,6 +119,7 @@ impl Browser {
                 .map(key)
                 .filter(|id| b.profiles.iter().any(|p| &p.id == id));
             raw["profile"] = json!(profile.unwrap_or_else(|| b.profiles[0].id.clone()));
+            text_fields(&mut raw, &["name", "icon", "colorHex", "selected"]);
             let pinned = list(&mut raw, "pinnedItems", "pinned");
             unified |= raw["tabItems"].is_array();
             let tabs = list(&mut raw, "tabItems", "tabs");
@@ -172,6 +183,7 @@ impl Browser {
         if !raw["lastActive"].is_number() {
             raw["lastActive"] = json!(now());
         }
+        text_fields(&mut raw, &["title", "customTitle", "favicon", "homeURL"]);
         let mut t: Tab = serde_json::from_value(raw).ok()?;
         if pinned && t.home.is_none() {
             t.home.clone_from(&t.url);
@@ -201,6 +213,10 @@ impl Browser {
                 let Some(id) = claim(&mut folder, seen) else {
                     continue;
                 };
+                text_fields(&mut folder, &["name"]);
+                if !folder["open"].is_boolean() {
+                    take(&mut folder, "open");
+                }
                 let children = list(&mut folder, "items", "tabs");
                 let Ok(mut f) = serde_json::from_value::<Folder>(folder) else {
                     continue;

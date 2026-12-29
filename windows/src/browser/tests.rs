@@ -1155,3 +1155,25 @@ fn new_tab_page_follows_the_active_layout_and_reuses_a_blank_tab() {
         );
     }
 }
+
+#[test]
+fn damaged_display_fields_do_not_drop_profiles_spaces_or_nested_tabs() {
+    let profile = guid();
+    let saved = json!({
+        "profiles":[{"id":profile,"icon":null,"favorites":[{"url":"https://mail/","title":null}]}],
+        "spaces":[{"profile":profile,"name":"Home","colorHex":123,"selected":false,
+            "pinnedItems":[{"folder":{"name":null,"open":1,"tabs":[
+                {"url":"https://docs/","customTitle":false,"favicon":{}}
+            ]}}],
+            "tabs":[{"url":"https://news/","title":[]}]
+        }]
+    });
+    let b = Browser::restore(saved);
+    assert_eq!(b.profile(), profile);
+    assert_eq!(b.folders.len(), 1);
+    assert_eq!(
+        urls(&b),
+        ["https://mail/", "https://docs/", "https://news/"]
+    );
+    assert_eq!(urls(&Browser::restore(b.snapshot(true, true))), urls(&b));
+}
