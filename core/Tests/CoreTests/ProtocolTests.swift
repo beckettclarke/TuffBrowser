@@ -76,6 +76,24 @@ final class ProtocolTests: XCTestCase {
         XCTAssertEqual(SidebarJSON.snapshot(try JSONSerialization.jsonObject(with: sent) as! [String: Any]), sidebar)
     }
 
+    func testTheAppHearsWhatSyncKnewBeforeItsPlan() throws {
+        let tab = SidebarSnapshot.Tab(id: UUID(), url: "https://example.com", title: "Example")
+        let profile = SidebarSnapshot.Profile(id: UUID(), name: "Me", icon: "person", favorites: [tab])
+        let known = SidebarSnapshot(profiles: [profile], spaces: [.init(id: UUID(), name: "Home", icon: "house.fill", colorHex: "#111827", profile: profile.id, pinned: [], tabs: [])])
+        var plan = known
+        plan.profiles[0].favorites = []
+        let (was, write) = (SidebarState.snapshot, CoreEvents.write)
+        defer { SidebarState.snapshot = was; CoreEvents.write = write }
+        nonisolated(unsafe) var heard: [Data] = []
+        SidebarState.snapshot = known
+        CoreEvents.write = { heard.append($0) }
+        SyncSidebar().apply(plan, includeTabs: true, icons: [:])
+        let sent = try heard.map { try JSONSerialization.jsonObject(with: $0) as! [String: Any] }.first { $0["event"] as? String == "sidebar.apply" }
+        let data = try XCTUnwrap(sent?["data"] as? [String: Any])
+        XCTAssertEqual(SidebarJSON.snapshot(data), plan)
+        XCTAssertEqual(SidebarJSON.snapshot(data["before"] as! [String: Any]), known)
+    }
+
     func testAnExportedFileIsImported() async throws {
         let file = FileManager.default.temporaryDirectory.appendingPathComponent("bookmarks-\(UUID().uuidString).html")
         defer { try? FileManager.default.removeItem(at: file) }

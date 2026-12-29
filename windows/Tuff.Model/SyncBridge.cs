@@ -47,6 +47,14 @@ public static class SyncBridge
     {
         var revision = plan["revision"]?.GetValue<int>() ?? 0;
         if (!Objects(plan["profiles"]).Any() || !Objects(plan["spaces"]).Any()) return revision;  // Never an empty sidebar.
+        // What sync knew when it made the plan. A tab opened or pinned since then isn't in it, which doesn't mean it should go.
+        var told = plan["before"] as JsonObject;
+        static IEnumerable<Guid> Ids(JsonNode? list) => Objects(list).SelectMany(o => Ids(o["items"]).Prepend(Parse(o["id"])));
+        static HashSet<Guid> Pins(JsonObject sidebar) => [.. Objects(sidebar["profiles"]).SelectMany(p => Ids(p["favorites"])), .. Objects(sidebar["spaces"]).SelectMany(s => Ids(s["pinned"]))];
+        static IEnumerable<Guid> Open(JsonObject sidebar) => Objects(sidebar["spaces"]).SelectMany(s => Ids(s["tabs"]));
+        HashSet<Guid> plannedPins = Pins(plan), planned = [.. plannedPins, .. Open(plan)], toldPins = told is null ? [] : Pins(told), toldTabs = told is null ? [] : [.. toldPins, .. Open(told)];
+        bool IsNewTab(Tab tab) => told is not null && !toldTabs.Contains(tab.Id) && !planned.Contains(tab.Id);
+        HashSet<Tab> newPins = told is null ? [] : [.. browser.Profiles.SelectMany(p => p.Favorites).Concat(browser.Spaces.SelectMany(s => s.Sections.Pinned.SelectMany(PinnedItems.Tabs))).Where(t => !toldPins.Contains(t.Id) && !plannedPins.Contains(t.Id))];
         var tabs = browser.AllTabs.ToDictionary(t => t.Id);
         var folders = browser.Spaces.SelectMany(s => s.AllFolders).ToDictionary(f => f.Id);
         var includesTabs = plan["includesTabs"]?.GetValue<bool>() ?? false;
@@ -101,8 +109,10 @@ public static class SyncBridge
                 var profile = profiles.TryGetValue(id, out var existing) ? existing : new Profile { Id = id };
                 profile.Name = Text(o["name"]) ?? profile.Name;
                 profile.Icon = Text(o["icon"]) ?? profile.Icon;
+                var added = profile.Favorites.Where(newPins.Contains).ToList();
                 profile.Favorites.Clear();
                 profile.Favorites.AddRange(Objects(o["favorites"]).Select(t => MakeTab(t, pinned: true)));
+                profile.Favorites.AddRange(added);
                 return profile;
             }).ToList();
             var spaces = browser.Spaces.ToDictionary(s => s.Id);
@@ -115,15 +125,17 @@ public static class SyncBridge
                 space.Color = Text(o["color"]) ?? space.Color;
                 space.ProfileId = Parse(o["profile"]);
                 var open = space.Sections.Tabs;
+                var added = space.Sections.Pinned.SelectMany(PinnedItems.Tabs).Where(newPins.Contains).ToList();
                 space.Pinned.Clear();
                 space.TabItems.Clear();
                 space.TabItems.AddRange(open);
                 space.Pinned.AddRange(Objects(o["pinned"]).Select(MakeItem));
+                space.Pinned.AddRange(added);
                 if (includesTabs)
                 {
                     // Empty tabs and Tuff's own pages were never sent, so sync can't mean to close them.
-                    space.TabItems.RemoveAll(t => t is Tab { Url: var url } && Addresses.IsWebPage(url));
-                    space.TabItems.AddRange(Objects(o["tabs"]).Select(t => MakeTab(t, pinned: false)));
+                    space.TabItems.RemoveAll(t => t is Tab tab && Addresses.IsWebPage(tab.Url) && !IsNewTab(tab));
+                    space.TabItems.AddRange(Objects(o["tabs"]).Where(t => !newPins.Any(p => p.Id == Parse(t["id"]))).Select(t => MakeTab(t, pinned: false)));
                 }
                 return space;
             }).ToList();

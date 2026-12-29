@@ -112,11 +112,14 @@ struct SyncSidebar {
             let mine = Dictionary(SidebarState.snapshot.spaces.map { ($0.id, $0.tabs) }) { first, _ in first }
             for i in plan.spaces.indices { plan.spaces[i].tabs = mine[plan.spaces[i].id] ?? [] }
         }
+        let before = SidebarState.snapshot
         SidebarState.applied += 1
         SidebarState.snapshot = plan
         SidebarState.icons.merge(icons) { $1 }
         var data = SidebarJSON.object(plan)
         data["revision"] = SidebarState.applied
+        // The app may have opened or pinned a tab that it hasn't told of yet, and needs to tell those from what sync takes away.
+        data["before"] = SidebarJSON.object(before)
         data["includesTabs"] = includeTabs
         data["icons"] = Dictionary(icons.map { ($0.key.uuidString, $0.value) }) { first, _ in first }
         CoreEvents.send("sidebar.apply", data)

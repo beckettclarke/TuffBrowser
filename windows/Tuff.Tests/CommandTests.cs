@@ -109,6 +109,29 @@ public class SyncBridgeTests
     }
 
     [Fact]
+    public void WhatWasOpenedSinceSyncWasToldStays()
+    {
+        var browser = new Browser(() => new AppSettings());
+        var a = browser.NewTab("https://a.example/"); var gone = browser.NewTab("https://gone.example/"); var pinned = browser.NewTab("https://pinned.example/"); var starred = browser.NewTab("https://starred.example/");
+        var told = SyncBridge.Describe(browser, 0);
+        var plan = (JsonObject)told.DeepClone();
+        plan["includesTabs"] = true;
+        // Another device closed all but two.
+        plan["spaces"]![0]!["tabs"] = new JsonArray([.. told["spaces"]![0]!["tabs"]!.AsArray().Where(t => (string?)t!["url"] is "https://a.example/" or "https://starred.example/").Select(t => t!.DeepClone())]);
+        var fresh = browser.NewTab("https://new.example/");
+        browser.Move(pinned, Section.Pinned);
+        browser.Move(starred, Section.Favorites);
+        plan["before"] = told;
+        SyncBridge.Apply(browser, plan);
+        Assert.Contains(fresh, browser.CurrentSpace.Tabs);
+        Assert.Contains(a, browser.CurrentSpace.Tabs);
+        Assert.DoesNotContain(gone, browser.AllTabs);
+        Assert.Equal([pinned], browser.CurrentSpace.PinnedTabs);
+        Assert.Equal([starred], browser.CurrentProfile.Favorites);
+        Assert.Equal("https://starred.example/", starred.HomeUrl);
+    }
+
+    [Fact]
     public void APlanWithNoSpacesChangesNothing()
     {
         var browser = new Browser(() => new AppSettings());
