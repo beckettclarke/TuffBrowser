@@ -57,7 +57,9 @@ settings extensions
 wait 1
 snapsettings out\12-settings.png
 settings privacy
+load
 wait 1
+js document.querySelector('nav button[data-go=privacy][aria-current=page]') && document.getElementById('query') ? 'TUFF_SETTINGS_OK' : 'TUFF_SETTINGS_MISSING'
 snapsettings out\13-settings.png
 settings sync
 wait 2

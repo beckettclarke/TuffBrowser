@@ -1,7 +1,7 @@
 <#
 Packs a Release build into an installer and the files the updater reads, in windows\dist\installer-<arch>. Publishes nothing.
 
-  .\windows\scripts\installer.ps1                                     build and pack, with the version in Tuff.App.csproj
+  .\windows\scripts\installer.ps1                                     build and pack, with the version in Cargo.toml
   .\windows\scripts\installer.ps1 -Version 1.3.0 -Notes notes.md      what a release needs
   .\windows\scripts\installer.ps1 -SkipBuild                          pack dist\Release-<arch> as it is
   .\windows\scripts\installer.ps1 -AzureSign metadata.json            sign it with Azure Artifact Signing (needs the account)
@@ -16,7 +16,11 @@ param([string]$Version, [string]$Notes, [string]$Arch, [string]$Out, [string]$Az
 $ErrorActionPreference = "Stop"
 $windows = Split-Path $PSScriptRoot
 if (-not $Arch) { $Arch = if ([System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture -eq "Arm64") { "arm64" } else { "x64" } }
-if (-not $Version) { $Version = ([xml](Get-Content (Join-Path $windows "Tuff.App\Tuff.App.csproj"))).Project.PropertyGroup.Version | Where-Object { $_ } | Select-Object -First 1 }
+if (-not $Version) {
+    $metadata = cargo metadata --locked --no-deps --format-version 1 --manifest-path (Join-Path $windows "Cargo.toml") | ConvertFrom-Json
+    if ($LASTEXITCODE -ne 0) { throw "Could not read the Windows version." }
+    $Version = $metadata.packages[0].version
+}
 if (-not $Out) { $Out = Join-Path $windows "dist\installer-$Arch" }
 if (-not $SkipBuild) { & (Join-Path $windows "build.ps1") -Arch $Arch -Version $Version }
 $app = Join-Path $windows "dist\Release-$Arch"

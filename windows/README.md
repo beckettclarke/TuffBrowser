@@ -1,56 +1,83 @@
 # Tuff for Windows
 
-Windows 11, x64 and ARM64. The plan and what's done are in [PLAN.md](PLAN.md).
+Tuff runs on Windows 11 for x64 and ARM64. The Windows app is a Rust executable using Win32 and Microsoft Edge WebView2. It launches the shared Swift core as a child process and exchanges newline-delimited JSON over pipes.
 
-## Setting up a PC
+## Build and run
 
-In a terminal (PowerShell):
+Install the following tools in PowerShell. The Visual Studio C++ tools supply the MSVC linker and Windows SDK used by Rust and Swift. The Evergreen WebView2 Runtime normally comes with Windows 11.
 
 ```powershell
 winget install --id Git.Git
-winget install --id Microsoft.DotNet.SDK.10
 winget install --id Microsoft.VisualStudio.2022.BuildTools --override "--quiet --wait --add Microsoft.VisualStudio.Workload.VCTools --includeRecommended"
+winget install --id Rustlang.Rustup
 winget install --id Swift.Toolchain --version 6.4.4
 ```
 
-Close the terminal and open a new one, so that it finds them. Then:
+Open a new terminal, then run these commands from a checkout of TuffBrowser.
 
 ```powershell
-git clone https://github.com/beckettclarke/TuffBrowser
-cd TuffBrowser
-powershell -ExecutionPolicy Bypass -File windows\build.ps1 -Run
+rustup default stable
+powershell -ExecutionPolicy Bypass -File windows\build.ps1 -Debug -Run
 ```
 
-The first build takes several minutes; later ones are quick. The app ends up in `windows\dist\Release-x64` (or `-arm64`) and runs
-from there; nothing is installed. Its data is in `%LOCALAPPDATA%\Tuff`.
+The build uses the native architecture. The first run downloads Cargo dependencies, PDF.js, pdf-lib and Mozilla's Bergamot translation engine. Translation packs download as needed. The build stages the executable, pages and Swift runtime together under `windows\dist\Debug-x64` or `Debug-arm64`.
 
-- `build.ps1 -SkipCore -Run` builds only the C# part.
-- `build.ps1 -Debug -Run` makes a Debug build. It keeps its data apart, in `%LOCALAPPDATA%\Tuff (Debug)`.
-- The first build fetches pdf.js and pdf-lib for the PDF viewer (`scripts/pdfjs.ps1`) and Mozilla's translator (`scripts/bergamot.ps1`), so it needs the internet.
-- `build.ps1 -Test` runs the tests.
-
-When something goes wrong, look in `%LOCALAPPDATA%\Tuff\Cache\tuff.log` (Settings → Advanced has a button for it).
-
-## The installer and updates
-
-`windows\scripts\installer.ps1` packs a Release build with [Velopack](https://velopack.io) into `windows\dist\installer-x64`: a setup program, and the
-files the updater reads. It publishes nothing; what a release needs is in the script's header. Tuff installs into `%LOCALAPPDATA%\TuffBrowser`, for one user,
-without asking for an administrator. The user's data stays apart in `%LOCALAPPDATA%\Tuff`, also after uninstalling. Tuff looks for updates in this
-repo's GitHub Releases once a day (Settings → About); a build that wasn't installed doesn't.
-
-## How it's laid out
-
-| | |
+| Build option | Result |
 | --- | --- |
-| `Tuff.App` | The app: WinUI 3 and WebView2, all in C# with no XAML files, so it type-checks on a Mac too |
-| `Tuff.Model` | Tabs, spaces, session, settings, shortcuts. No Windows in it; `Tuff.Tests` runs anywhere |
-| `../core` | `tuff-core.exe`: the Mac app's Swift code for history, bookmarks, passwords, search, sync and torrents. The app starts it and talks JSON over its pipes |
-| `scripts` | `installer.ps1` packs the installer; `pages.py` and `icons.py` make files the app includes; `try.ps1` runs a Debug build with a debug script |
+| No options | Build the Release distribution for this PC |
+| `-Debug` | Use debug checks, scripting and a separate data directory |
+| `-Run` | Start the staged executable |
+| `-SkipCore` | Reuse a previously built core for this configuration when available |
+| `-NoCore` | Build the host alone for UI work. Services such as bookmarks, history, passwords and sync need the core |
+| `-Test` | Run the Swift tests and Rust tests, including the pipe integration tests |
+| `-Zip` | Make a portable ZIP of the staged distribution |
 
-On a Mac: `dotnet build -p:TypeCheck=true windows/Tuff.App` finds compile errors without Windows, `dotnet test windows/Tuff.Tests`
-runs the model's tests, and `cd core && TUFF_PUBLIC_SUFFIXES="$PWD/../shared/Resources/public_suffix_list.dat" swift test` the core's.
+Release uses `%LOCALAPPDATA%\Tuff` and Debug uses `%LOCALAPPDATA%\Tuff (Debug)`. Both keep the existing `Data` and `Cache` layout. For an isolated run, set `TUFF_DATA_DIR` to an empty folder. Look in `Cache\tuff.log` for startup errors.
 
-## Telling it what to do
+## Implementation
+
+| Path | Responsibilities |
+| --- | --- |
+| `src/app.rs`, `src/app/` | Win32 windows, COM event loop, WebView2 controllers, commands and service routing |
+| `src/browser/`, `src/storage.rs` | Tabs, spaces, profiles, session files, recovery and single-instance forwarding |
+| `src/chrome.rs`, `src/settings.rs`, `src/pages/` | Rust-rendered local documents with embedded HTML, CSS and JavaScript for interaction |
+| `src/core.rs`, `../core/` | Pipe client and the shared Swift executable. The torrent engine starts separately on demand |
+| `src/sites/`, `src/extensions/`, `src/vault/` | Site policy, extension packages, blocking, saved details and Windows Hello |
+| `src/backup/`, `src/downloads/`, `src/viewer/`, `src/shell/` | Import, backup, transfers, file viewers, translation, shell integration and updates |
+| `Tuff.App/` | Windows icon, application manifest and page assets |
+| `scripts/` | Packaging, test drives and generation of shared page assets and Fluent icons |
+
+Browser controls and settings use dedicated WebView2 controllers. Regular site controllers have host messaging and host objects disabled. File viewers use a separate controller and an origin specific to the document. A settings request goes through a list of supported operations for the active profile.
+
+### Current differences
+
+- Use **Fill Saved Details** from the page menu for a focused field in an HTTPS page. The app asks for Windows Hello verification. Automatic password-save offers, suggestions as you type and filling inside payment iframes are unavailable.
+- Extensions use WebView2's Chromium APIs. Compatible Firefox and Manifest V2 packages are converted for review. Persistent background pages and the former custom extension API layer are unsupported. Popups open as tabs and extension panels use split view.
+- The former Whisper speech service, usage reporting and restoration of session-only cookies across restarts are absent. Profiles still use WebView2's persistent cookie store.
+- [PLAN.md](PLAN.md) and [MAC-DIFFERENCES.md](MAC-DIFFERENCES.md) describe the earlier implementation.
+
+## Testing
+
+The platform-independent Rust tests also run on macOS. For the integration tests, build the shared executable and point the client at it. The optional live Firefox store check can be run separately.
+
+```sh
+swift build --package-path core --product tuff-core
+export TUFF_CORE="$(swift build --package-path core --show-bin-path)/tuff-core"
+export TUFF_PUBLIC_SUFFIXES="$PWD/shared/Resources/public_suffix_list.dat"
+cargo test --locked --manifest-path windows/Cargo.toml --lib -- --include-ignored --skip stage_firefox_addon_from_store
+cargo fmt --manifest-path windows/Cargo.toml --check
+cargo clippy --locked --manifest-path windows/Cargo.toml --all-targets -- -D warnings
+python3 windows/scripts/pages.py --check
+python3 windows/scripts/shield.py --check
+```
+
+The Windows workflows run a host-only build on x64 and build the app with Swift on x64 and ARM64. The debug tour runs with its own profile and saves screenshots as CI artifacts.
+
+## Installer and updates
+
+`windows\scripts\installer.ps1` uses the Velopack CLI pinned in `.config\dotnet-tools.json`. Install the .NET 10 SDK on the packaging machine for that tool. The app itself runs without .NET. The installer goes under `windows\dist\installer-<arch>` and installs per user in `%LOCALAPPDATA%\TuffBrowser`. Building and packaging leave publication to a separate release step.
+
+## Command line
 
 `Tuff.exe` takes commands, also while Tuff runs: the taskbar's list uses them, and scripts can, as AppleScript does on the Mac.
 
@@ -63,16 +90,14 @@ runs the model's tests, and `cd core && TUFF_PUBLIC_SUFFIXES="$PWD/../shared/Res
 | `--tabs <file>` | Writes every tab to a file as JSON, with the `id` the next ones take |
 | `--app <id> [address]` | Opens an installed web app, as its shortcut in the Start menu does |
 | `--select <id>`, `--close <id>`, `--reload [id]`, `--back [id]`, `--forward [id]` | Does that to a tab, or to the one you're on |
-| `--command <name>` | Any command, by its name in `Tuff.Model/Commands.cs` |
+| `--command <name>` | Any command, by its name in `src/settings/commands.json` |
 
-## Trying things without hands
+## Debug scripts
 
-A Debug build runs the commands in `TUFF_DEBUG_SCRIPT` (listed in `Tuff.App/Support/DebugScript.cs`), on the data in `TUFF_DATA_DIR`:
+A Debug build runs the commands in `TUFF_DEBUG_SCRIPT` (listed in `src/debug.rs`), on the data in `TUFF_DATA_DIR`:
 
 ```powershell
 .\windows\scripts\try.ps1 "open https://example.com; load; snap out\page.png"
 ```
 
 With `TUFF_TORRENTS_LOCAL=1` torrents only listen on this PC and leave the router alone, so Windows Firewall has nothing to ask.
-
-CI does this on x64 and ARM64 for every push, and keeps the pictures.

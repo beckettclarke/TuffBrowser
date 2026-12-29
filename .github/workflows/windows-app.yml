@@ -30,21 +30,19 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-dotnet@v4
-        with:
-          dotnet-version: 10.0.x
+      - name: Set up Rust
+        run: rustup update stable --no-self-update
       - name: Build
         shell: pwsh
         run: |
           ./windows/build.ps1 -Debug -NoCore
-          Get-ChildItem windows/dist/Debug-x64 -Filter *.pri | Format-Table Name, Length
-      # What people get; the compiler is stricter about unused code in it.
+          if (-not (Test-Path windows/dist/Debug-x64/Tuff.exe)) { throw "Missing Tuff.exe" }
       - name: Build it for release
         shell: pwsh
         run: ./windows/build.ps1 -NoCore
       - name: Try it
         shell: pwsh
-        run: ./windows/scripts/try.ps1 windows/scripts/tour.txt
+        run: ./windows/scripts/try.ps1 windows/scripts/tour.txt -CheckSettings
       - uses: actions/upload-artifact@v4
         if: ${{ !cancelled() }}
         with:
@@ -57,11 +55,15 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-dotnet@v4
-        with:
-          dotnet-version: 10.0.x
+      - name: Set up Rust
+        run: rustup update stable --no-self-update
+      - name: Format and lint
+        run: |
+          rustup component add rustfmt clippy
+          cargo fmt --manifest-path windows/Cargo.toml --check
+          cargo clippy --locked --manifest-path windows/Cargo.toml --all-targets -- -D warnings
       - name: Test
-        run: dotnet test windows/Tuff.Tests
+        run: cargo test --locked --manifest-path windows/Cargo.toml
       # The pages and page scripts are the Mac's, taken out of its Swift files.
       - name: Pages and scripts are up to date
         run: python windows/scripts/pages.py --check && python windows/scripts/shield.py --check

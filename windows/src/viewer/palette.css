@@ -1,0 +1,25 @@
+:root {
+  --accent: light-dark(color-mix(in srgb, var(--tint) 65%, #225dc4), color-mix(in srgb, var(--tint) 45%, #b6d0ff));
+  --onAccent: light-dark(white, #101318);
+  --chrome: light-dark(color-mix(in srgb, var(--tint) 13%, white), color-mix(in srgb, var(--tint) 16%, #1e1f22));
+  --side: light-dark(color-mix(in srgb, var(--tint) 17%, white), color-mix(in srgb, var(--tint) 15%, #16181b));
+  --menu: light-dark(color-mix(in srgb, var(--tint) 6%, white), color-mix(in srgb, var(--tint) 14%, #26282c));
+  --canvas: light-dark(color-mix(in srgb, var(--tint) 14%, #d6d7da), color-mix(in srgb, var(--tint) 10%, #101215));
+  --line: var(--accent);
+}
+.viewer-prompt {
+  width: min(360px, 80vw); color: var(--ink); padding: 20px; border-radius: 16px;
+  overflow-wrap: anywhere; font: 14px/1.45 var(--font);
+}
+.viewer-prompt::backdrop { background: #0006; }
+.viewer-prompt strong { font-size: 17px; }
+.viewer-prompt p { margin: 8px 0; }
+.viewer-prompt input {
+  margin-top: 6px; padding: 9px; width: 100%; font: inherit; color: inherit;
+  background: var(--chrome); border: 1px solid #8886; border-radius: 7px;
+}
+.viewer-prompt div { margin-top: 18px; display: flex; gap: 6px; justify-content: end; flex-wrap: wrap; }
+.viewer-prompt button { border-radius: 8px; padding: 7px 10px; background: var(--chrome); }
+.viewer-prompt button:hover { filter: brightness(.9); }
+.viewer-prompt button:last-child { background: var(--accent); color: var(--onAccent); }
+.viewer-prompt button.danger { color: white; background: #bc2d30; }

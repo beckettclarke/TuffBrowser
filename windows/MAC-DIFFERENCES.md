@@ -1,5 +1,7 @@
 # What Tuff for Windows lacks, or does differently, compared with the Mac app
 
+> Historical notes for the former C# implementation. See [README.md](README.md) for the Rust app, current build instructions and known gaps.
+
 Written 24 December 2026 from reading both apps' code, and since then the running checklist for closing the gaps. Items marked † were absences inferred from finding no code for them.
 [PLAN.md](PLAN.md) has the goal: full parity, and why some things differ on purpose.
 

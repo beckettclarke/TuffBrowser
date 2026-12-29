@@ -1,9 +1,9 @@
 <#
-Runs a Debug build with a debug script (Support/DebugScript.cs) on data of its own, and waits for it to say it's done.
+Runs a Debug build with a debug script (src/debug.rs) on data of its own, and waits for it to say it's done.
   .\windows\scripts\try.ps1 "open https://example.com; load; snap out\page.png"  (or a file of commands)
 Prints the script's log, then the app's. -After is what the next Tuff runs, when the script makes Tuff start itself again.
 #>
-param([Parameter(Mandatory)][string]$Script, [int]$Seconds = 240, [string]$Data = (Join-Path $env:TEMP "tuff-try"), [switch]$Keep, [string]$After = "", [string]$Arguments = " ")
+param([Parameter(Mandatory)][string]$Script, [int]$Seconds = 240, [string]$Data = (Join-Path $env:TEMP "tuff-try"), [switch]$Keep, [string]$After = "", [string]$Arguments = " ", [switch]$CheckSettings)
 if (Test-Path $Script) { $Script = Get-Content $Script -Raw -Encoding UTF8 }
 $arch = if ([System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture -eq "Arm64") { "arm64" } else { "x64" }
 if (-not $Keep) { Remove-Item $Data -Recurse -Force -ErrorAction SilentlyContinue }
@@ -29,9 +29,15 @@ Get-Process tuff-core -ErrorAction SilentlyContinue | Where-Object { $_.Path -li
 "--- script"; if (Test-Path $log) { Get-Content $log -Encoding UTF8 }
 if ($After) { "--- after"; if (Test-Path "$log.after") { Get-Content "$log.after" -Encoding UTF8 } }
 "--- app"; if (Test-Path "$Data\Cache\tuff.log") { Get-Content "$Data\Cache\tuff.log" -Encoding UTF8 }
-if (-not (Test-Path $log)) {
+if (-not (Test-Path $log) -or $app.ExitCode -gt 0) {
     "--- Windows' log"
     Get-WinEvent -FilterHashtable @{ LogName = "Application"; StartTime = (Get-Date).AddMinutes(-5) } -ErrorAction SilentlyContinue |
-        Where-Object { $_.ProviderName -match "\.NET Runtime|Application Error" } | Select-Object -First 4 | ForEach-Object { $_.Message }
+        Where-Object { $_.ProviderName -match "Windows Error Reporting|Application Error" } | Select-Object -First 4 | ForEach-Object { $_.Message }
 }
 Remove-Item env:TUFF_DEBUG_SCRIPT, env:TUFF_DEBUG_SCRIPT_AFTER -ErrorAction SilentlyContinue
+if (-not $After -and (-not (Test-Path $log) -or -not (Select-String -Path $log -Pattern "^done$" -Quiet))) {
+    throw "The browser did not finish the debug script."
+}
+if ($CheckSettings -and -not (Select-String -Path $log -Pattern '^"TUFF_SETTINGS_OK"$' -Quiet)) {
+    throw "Tuff did not display the requested Settings page."
+}

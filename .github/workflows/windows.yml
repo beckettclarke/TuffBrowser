@@ -1,6 +1,6 @@
 name: Windows
 
-# Builds and tests tuff-core, and the Windows app with it (windows/PLAN.md). Publishes nothing. A run that has started
+# Builds and tests tuff-core, and the Windows app with it (windows/README.md). Publishes nothing. A run that has started
 # finishes; of those waiting only the latest runs. windows-app.yml is the quick one.
 
 on:
@@ -63,19 +63,24 @@ jobs:
           $env:TUFF_PUBLIC_SUFFIXES = "$PWD\..\shared\Resources\public_suffix_list.dat"
           # The runner's Visual Studio is newer than Swift's Clang, which its headers object to but work with.
           swift test -Xcxx -D_ALLOW_COMPILER_AND_STL_VERSION_MISMATCH -Xswiftc -continue-building-after-errors
-      - uses: actions/setup-dotnet@v4
+      - name: Set up Rust
         if: ${{ !cancelled() }}
-        with:
-          dotnet-version: 10.0.x
+        run: rustup update stable --no-self-update
       - name: Build the app
         id: app
         if: ${{ !cancelled() }}
         shell: pwsh
         run: ./windows/build.ps1 -Debug
+      - name: Test the Rust client with the Swift core
+        if: ${{ !cancelled() && steps.app.outcome == 'success' }}
+        shell: pwsh
+        run: |
+          $env:TUFF_CORE = "$PWD\windows\dist\Debug-${{ matrix.arch }}\core\tuff-core.exe"
+          cargo test --locked --manifest-path windows/Cargo.toml --lib -- --include-ignored --skip stage_firefox_addon_from_store
       - name: Try it
         if: ${{ !cancelled() && steps.app.outcome == 'success' }}
         shell: pwsh
-        run: ./windows/scripts/try.ps1 windows/scripts/tour.txt
+        run: ./windows/scripts/try.ps1 windows/scripts/tour.txt -CheckSettings
       - uses: actions/upload-artifact@v4
         if: ${{ !cancelled() && steps.app.outcome == 'success' }}
         with:

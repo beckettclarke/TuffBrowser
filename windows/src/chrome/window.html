@@ -1,0 +1,75 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Tuff</title>
+<style>@style</style>
+</head>
+<body>
+@icons
+<template id="mark">@logo</template>
+<div id="browser">
+  <div id="edge"></div>
+  <nav aria-label="Browser"></nav>
+  <button id="reveal" data-cmd="toggleSidebar" title="Show Sidebar" aria-label="Show Sidebar"><svg><use href="#i-sidebar.left"/></svg></button>
+  <main>
+    <div id="notices">
+      <div role="status" id="toast" hidden></div>
+      <div id="find" hidden role="search">
+        <svg><use href="#i-magnifyingglass"/></svg>
+        <input id="needle" placeholder="Find on page" aria-label="Find on page" spellcheck="false">
+        <small id="count" role="status"></small>
+        <button data-cmd="findPrevious" title="Previous match"><svg><use href="#i-chevron.up"/></svg></button>
+        <button data-cmd="findNext" title="Next match"><svg><use href="#i-chevron.down"/></svg></button>
+        <button data-cmd="endFind" title="Close find bar"><svg><use href="#i-xmark"/></svg></button>
+      </div>
+    </div>
+    <div id="panes"></div>
+  </main>
+</div>
+<div id="layer" hidden>
+  <div id="palette" class="card" role="dialog" aria-label="Command bar" hidden>
+    <div class="query">
+      <svg><use href="#i-magnifyingglass"/></svg>
+      <input id="query" role="combobox" aria-label="Search or enter address" aria-controls="results" aria-expanded="true" autocomplete="off" spellcheck="false" placeholder="Search or enter address…">
+      <small id="mode"></small>
+    </div>
+    <div role="listbox" id="results"></div>
+  </div>
+  <div id="menu" class="card" role="menu" tabindex="-1" hidden></div>
+  <div id="prompt" class="card" role="dialog" tabindex="-1" aria-modal="true" aria-labelledby="title" aria-describedby="message" hidden>
+    <div class="badge"></div>
+    <h2 id="title"></h2>
+    <p id="message"></p>
+    <div id="fields"></div>
+    <div class="actions">
+      <button data-cmd="cancel">Cancel <kbd>Esc</kbd></button>
+      <button data-cmd="confirm" class="primary"></button>
+    </div>
+  </div>
+  <div id="welcome" class="card" role="dialog" aria-modal="true" aria-label="Set Up Tuff" hidden>
+    <section>
+      <div class="app-icon"><span class="logo"></span></div>
+      <h2>Welcome to Tuff</h2>
+      <p>Choose where you’d like to keep your tabs. You can change this anytime in Settings.</p>
+      <div class="choices">
+        <button data-cmd="vertical"><i class="mini"><i></i></i>Vertical tabs</button>
+        <button data-cmd="horizontal"><i class="mini wide"><i></i></i>Horizontal tabs</button>
+      </div>
+    </section>
+    <section hidden>
+      <h2>Make Tuff yours</h2>
+      <p>Pick up where you left off, or start fresh.</p>
+      <button data-cmd="setup" data-page="import"><svg><use href="#i-square.and.arrow.down.on.square"/></svg><span>Import from another browser<small>Bring over bookmarks and browsing history</small></span></button>
+      <button data-cmd="setup" data-page="search"><svg><use href="#i-magnifyingglass"/></svg><span>Search engine<small>Choose where Tuff sends your searches</small></span></button>
+      <button data-cmd="setup" data-page="spaces"><svg><use href="#i-square.stack.3d.up"/></svg><span>Spaces &amp; profiles<small>Separate work, home and other projects</small></span></button>
+      <button data-cmd="setup" data-page="extensions"><svg><use href="#i-puzzlepiece.extension"/></svg><span>Extensions<small>Find and manage your add-ons</small></span></button>
+    </section>
+    <div class="actions"><button data-cmd="setupBack"></button><button data-cmd="setupNext" class="primary"></button></div>
+  </div>
+</div>
+<script>@script</script>
+</body>
+</html>

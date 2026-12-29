@@ -1,6 +1,6 @@
 <#
 Puts Mozilla's translation engine (Bergamot, MPL 2.0: what Firefox translates pages with) in Tuff.App/Pages/translate/bergamot, for
-Services/Translator.cs. Not kept in Git: build.ps1 runs this, and it does nothing once it's there. Each file is only used when it is
+src/viewer/translate.rs. The build script reuses files that already match. Each file is only used when it is
 exactly the one named here. The languages themselves come from Mozilla when a user first needs one.
 #>
 $ErrorActionPreference = "Stop"

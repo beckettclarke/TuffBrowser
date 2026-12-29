@@ -1,0 +1,26 @@
+<style>
+  #editor { width: min(380px, 90vw); color: var(--fg); background: var(--bg); border: 1px solid var(--line);
+            border-radius: 18px; box-shadow: 0 10px 50px #0003; padding: 24px; }
+  #editor::backdrop { background: #0005; }
+  #editor h2 { font-size: 17px; margin: 0 0 20px; }
+  #editor label { font-weight: 600; }
+  #editor input { width: 100%; display: block; margin: 6px 0 14px; border: 1px solid var(--line);
+                  border-radius: 8px; background: var(--field); color: var(--fg); font: inherit; padding: 8px; }
+  #editor input:focus { outline: 2px solid var(--accent); }
+  #editor footer { display: flex; gap: 8px; justify-content: end; margin-top: 20px; }
+  #editor button[type=submit] { background: var(--accent); color: white; }
+  #editor kbd { font-family: inherit; font-size: 11px; padding: 1px 4px; border: 1px solid currentColor; border-radius: 4px; }
+  #editorError { color: var(--danger); }
+</style>
+<dialog id="editor" aria-labelledby="editorHeading">
+  <form autocomplete="off">
+    <h2 id="editorHeading"></h2>
+    <label>Name<input id="editorName" autofocus></label>
+    <label>Address<input id="editorAddress" spellcheck="false"></label>
+    <div id="editorError" role="alert"></div>
+    <footer>
+      <button type="button" class="pill">Cancel <kbd>Esc</kbd></button>
+      <button type="submit" class="pill"><span></span><kbd>Enter</kbd></button>
+    </footer>
+  </form>
+</dialog>

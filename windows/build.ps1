@@ -1,5 +1,5 @@
 <#
-Builds Tuff for Windows: tuff-core (Swift) and the app (C#), into windows\dist\<Debug|Release>-<x64|arm64>.
+Builds Tuff for Windows: tuff-core (Swift) and the app (Rust), into windows\dist\<Debug|Release>-<x64|arm64>.
 windows\README.md says what it needs installed.
 
   .\windows\build.ps1              build it (Release)
@@ -22,6 +22,11 @@ function OnDisk($path) {
 $windows = OnDisk $PSScriptRoot
 $root = Split-Path $windows
 if (-not $Arch) { $Arch = if ([System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture -eq "Arm64") { "arm64" } else { "x64" } }
+$target = switch ($Arch) {
+    "arm64" { "aarch64-pc-windows-msvc" }
+    "x64" { "x86_64-pc-windows-msvc" }
+    default { throw "Use -Arch x64 or -Arch arm64." }
+}
 $config = if ($Debug) { "Debug" } else { "Release" }
 $out = Join-Path $windows "dist\$config-$Arch"
 
@@ -45,7 +50,7 @@ $swift = @("--package-path", (Join-Path $root "core"), "-Xcxx", "-D_ALLOW_COMPIL
 $env:TUFF_PUBLIC_SUFFIXES = Join-Path $root "shared\Resources\public_suffix_list.dat"
 
 if ($Test) {
-    Need swift "Swift"; Need dotnet "The .NET SDK"
+    Need swift "Swift"; Need cargo "Rust and Cargo"
     # The core's tests are links to the Mac's, and get the same treatment as the folders above. Made anew each time: Git puts
     # a new file in place of one it updates, which would leave a hard link on the old one.
     foreach ($entry in git -C $root ls-files -s core/Tests | Where-Object { $_ -match "^120000" }) {
@@ -58,11 +63,14 @@ if ($Test) {
         git -C $root update-index --skip-worktree $name
     }
     swift test @swift; Check "The core's tests"
-    dotnet test (Join-Path $windows "Tuff.Tests"); Check "The app's tests"
+    swift build @swift --product tuff-core; Check "Building the core"
+    $bin = swift build @swift --show-bin-path
+    $env:TUFF_CORE = Join-Path $bin "tuff-core.exe"
+    cargo test --locked --manifest-path (Join-Path $windows "Cargo.toml") --lib -- --include-ignored --skip stage_firefox_addon_from_store; Check "The app's tests"
     return
 }
 
-Need dotnet "The .NET SDK"
+Need cargo "Rust and Cargo"
 $core = Join-Path $windows "dist\core-$config-$Arch"
 if (-not $NoCore -and (-not $SkipCore -or -not (Test-Path "$core\tuff-core.exe"))) {
     Need swift "Swift"
@@ -87,13 +95,31 @@ if (-not $NoCore -and (-not $SkipCore -or -not (Test-Path "$core\tuff-core.exe")
 
 Write-Host "Building the app..."
 Get-Process Tuff, tuff-core -ErrorAction SilentlyContinue | Where-Object { $_.Path -like "$out\*" } | Stop-Process -Force
-[string[]]$number = if ($Version) { @("-p:Version=$Version") } else { @() }
-dotnet publish (Join-Path $windows "Tuff.App") -c $config -p:Platform=$($Arch -replace "arm64", "ARM64") -o $out -v minimal @number; Check "Building the app"
-if (-not $NoCore) {
-    New-Item -ItemType Directory -Force "$out\core" | Out-Null
-    Copy-Item "$core\*" "$out\core" -Force
+$cargoArgs = @("build", "--locked", "--manifest-path", (Join-Path $windows "Cargo.toml"),
+    "--bin", "Tuff", "--target", $target, "--target-dir", (Join-Path $windows "target"))
+if (-not $Debug) { $cargoArgs += "--release" }
+$previousVersion = $env:TUFF_VERSION
+try {
+    if ($Version) { $env:TUFF_VERSION = $Version } else { Remove-Item Env:TUFF_VERSION -ErrorAction SilentlyContinue }
+    cargo @cargoArgs
+    Check "Building the app"
+} finally { $env:TUFF_VERSION = $previousVersion }
+
+# Stage a complete distribution. A previous .NET build or a -NoCore run
+# must never leave libraries or a mismatched Swift executable in this one.
+$staging = "$out.staging-$PID"
+New-Item -ItemType Directory -Force $staging | Out-Null
+try {
+    $kind = $config.ToLowerInvariant()
+    Copy-Item "$windows\target\$target\$kind\Tuff.exe" $staging
+    Copy-Item "$windows\Tuff.App\Tuff.ico" $staging
+    Copy-Item "$windows\Tuff.App\Pages" $staging -Recurse
+    if (-not $NoCore) { Copy-Item $core "$staging\core" -Recurse }
+    if (Test-Path $out) { Remove-Item $out -Recurse -Force }
+    Move-Item $staging $out
+} finally {
+    if (Test-Path $staging) { Remove-Item $staging -Recurse -Force }
 }
-if (-not (Get-ChildItem $out -Filter *.pri)) { throw "The app was built without WinUI's resources, so it wouldn't start." }
 if ($Zip) { Compress-Archive "$out\*" (Join-Path $windows "dist\TuffWindows-$Arch.zip") -Force }
 Write-Host "Built $out\Tuff.exe"
 if ($Run) { Start-Process "$out\Tuff.exe" }

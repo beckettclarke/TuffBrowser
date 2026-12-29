@@ -1,0 +1,120 @@
+{
+  "theme": {
+    "style": "glass",
+    "tintHex": "#0E1A1C",
+    "tintOpacity": 0.74,
+    "blurRadius": 36,
+    "grain": 0.22,
+    "cardRadius": 12,
+    "cardInset": 8,
+    "appearance": "auto",
+    "pageAppearance": "auto",
+    "useSpaceColors": true,
+    "sheen": 0.5,
+    "incognitoSeamless": false,
+    "loadingBackdrop": "clear",
+    "loadingColorHex": "#1E2124",
+    "loadingIndicator": "bar"
+  },
+  "general": {
+    "searchEngine": "google",
+    "searchSuggestions": true,
+    "sleepAfterMinutes": 30,
+    "sidebarWidth": 256,
+    "sidePanelWidth": 360,
+    "restoreSession": true,
+    "reduceMotion": false,
+    "animationSpeed": "normal",
+    "animationBounce": "normal",
+    "autoUpdateExtensions": true
+  },
+  "behavior": {
+    "confirmQuit": false,
+    "peekSidebarOnEdge": true,
+    "hideTopBar": false,
+    "nativeContextMenu": false
+  },
+  "tabs": {
+    "layout": "vertical",
+    "incognitoLayout": "vertical",
+    "sidebarSide": "left",
+    "newTabPosition": "top",
+    "afterClose": "below",
+    "foregroundLinks": false,
+    "closeIdleAfterHours": 0,
+    "alwaysShowCloseButton": false,
+    "compactRows": false,
+    "autoPictureInPicture": true,
+    "showBookmarksBar": false,
+    "horizontalFolderStyle": "dropdown",
+    "horizontalTabOverflow": "scroll",
+    "unifiedTabArea": false,
+    "newTabPageHorizontal": true,
+    "newTabPageVertical": false
+  },
+  "search": {
+    "customTemplate": "",
+    "historySuggestions": true,
+    "openTabSuggestions": true,
+    "bookmarkSuggestions": true
+  },
+  "mods": {
+    "bangs": true,
+    "stripTrackingParams": true,
+    "hideCookieBanners": false,
+    "mediaPlayer": true,
+    "mediaPlayerVisualizer": true,
+    "mediaPlayerProgress": true,
+    "mediaPlayerOnItsTab": true,
+    "mediaPlayerTint": true,
+    "mediaPlayerGlass": false
+  },
+  "privacy": {
+    "saveHistory": true,
+    "clearHistoryOnQuit": false,
+    "javaScript": true,
+    "blockPopups": true,
+    "blockCrossSiteCookies": true,
+    "upgradeToHTTPS": true,
+    "httpsOnly": false,
+    "passwords": true,
+    "contactAutofill": false,
+    "translationFallback": "ask",
+    "fraudWarnings": true,
+    "autoplay": "allow",
+    "rememberMediaPermissions": true,
+    "blockLocationRequests": false,
+    "speechMicrophones": [],
+    "blockAds": true,
+    "adBlockAllowlist": [],
+    "regionalFilterLists": [],
+    "globalPrivacyControl": false,
+    "shareUsageStats": true
+  },
+  "downloads": {
+    "folderPath": "",
+    "askWhereToSave": false,
+    "showPanelOnStart": true,
+    "openSafeFiles": false
+  },
+  "advanced": {
+    "defaultZoom": 1,
+    "textOnlyZoom": false,
+    "minimumFontSize": 0,
+    "userAgent": "safari",
+    "customUserAgent": "",
+    "swipeNavigation": true,
+    "linkPreviews": true,
+    "webInspector": true,
+    "inspectorBelow": false,
+    "inspectorShare": 0.42
+  },
+  "viewers": {
+    "imageInfo": false,
+    "transparencyGrid": false,
+    "pdfSidebar": false,
+    "markupStyle": "Highlight",
+    "markupColor": "yellow"
+  },
+  "windowsShortcuts": {}
+}

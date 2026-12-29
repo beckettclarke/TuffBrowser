@@ -1,5 +1,7 @@
 # Tuff for Windows: plan
 
+> Historical notes for the former C# implementation. See [README.md](README.md) for the Rust app, current build instructions and known gaps.
+
 Windows 11, x64 and ARM64. The goal is every feature of the Mac app, with the same look and the same data
 formats. Written December 2026 against Tuff 1.2.0. What works so far is under [Where it is](#where-it-is).
 
