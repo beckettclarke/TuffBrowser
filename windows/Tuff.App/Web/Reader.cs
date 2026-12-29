@@ -107,7 +107,7 @@ public sealed partial class Reader : Grid
             };
             core.NewWindowRequested += (_, e) => { e.Handled = true; if (Addresses.IsWebPage(e.Uri)) _page.Window.Browser.NewTab(e.Uri, opener: _page.Tab); };
             core.ContextMenuRequested += (_, e) => ShowMenu(e);
-            core.ProcessFailed += (_, _) => App.OnUi(_page.Card.CloseReader);
+            core.ProcessFailed += (_, e) => { if (Engine.EndsPage(e)) App.OnUi(() => { if (!_closed) _page.Card.CloseReader(); }); };
             core.Navigate(Address);
             _view.Focus(FocusState.Programmatic);
         }

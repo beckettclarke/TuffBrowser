@@ -71,7 +71,7 @@ public sealed partial class PictureEditor : Grid
         (settings.AreBrowserAcceleratorKeysEnabled, settings.IsStatusBarEnabled, settings.AreDefaultContextMenusEnabled, settings.IsZoomControlEnabled, settings.AreDevToolsEnabled) = (false, false, false, false, false);
         core.NewWindowRequested += (_, e) => e.Handled = true;
         core.NavigationStarting += (_, e) => { if (!e.Uri.StartsWith("data:text/html", StringComparison.Ordinal)) e.Cancel = true; };
-        core.ProcessFailed += (_, _) => App.OnUi(Close);
+        core.ProcessFailed += (_, e) => { if (Engine.EndsPage(e)) App.OnUi(() => { if (IsClosed) return; Close(); _window.Toast("exclamationmark.triangle", "The picture editor stopped working"); }); };
         core.WebMessageReceived += async (_, e) =>
         {
             try { if (JsonNode.Parse(e.WebMessageAsJson) is JsonObject message) await Heard(message); }

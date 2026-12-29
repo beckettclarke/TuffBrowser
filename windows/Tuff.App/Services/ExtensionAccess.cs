@@ -231,7 +231,7 @@ public sealed partial class Extensions
         var view = await HiddenView.Open(window, environment, Engine.Options(environment, its));
         if (!_backgrounds.TryAdd(key, (window, view))) { await view.DisposeAsync(); return; }
         view.Core.NewWindowRequested += (_, e) => { e.Handled = true; if (Addresses.IsWebPage(e.Uri)) window.Browser.NewTab(e.Uri); };
-        view.Core.ProcessFailed += (_, _) => App.OnUi(() => { if (_backgrounds.TryGetValue(key, out var now) && now.View == view) { CloseBackground(key); _ = OpenBackground(record, profile, window); } });
+        view.Core.ProcessFailed += (sender, e) => { if (Engine.EndsPage(e)) App.OnUi(() => { if (_backgrounds.TryGetValue(key, out var now) && now.View == view) { CloseBackground(key); _ = OpenBackground(record, profile, window); } }); };
         if (!await view.Go($"chrome-extension://{record.Id}/{page}")) Log.Write($"Extensions: {record.Name}’s background page didn’t open in {profile}");
     }
 

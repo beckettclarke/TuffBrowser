@@ -137,7 +137,7 @@ public sealed class SidePanel
             if (_view != view) return;
             var core = view.CoreWebView2;
             ExtensionPopup.Prepare(_window, core, record);
-            core.ProcessFailed += (_, _) => App.OnUi(() => { if (_view == view) Restart(); });
+            core.ProcessFailed += (_, e) => { if (Engine.EndsPage(e)) App.OnUi(() => { if (_view == view) Restart(); }); };
             core.Navigate(_url);
         }
         catch (Exception e) { Log.Write($"Extensions: {record.Name}’s panel: {e.Message}"); }

@@ -43,6 +43,9 @@ public sealed class Engine
         return environment;
     }
 
+    /// <summary>A web view's page is gone, with its own process or the browser's. The others (the graphics', a frame's) come back by themselves.</summary>
+    public static bool EndsPage(CoreWebView2ProcessFailedEventArgs e) => e.ProcessFailedKind is CoreWebView2ProcessFailedKind.RenderProcessExited or CoreWebView2ProcessFailedKind.BrowserProcessExited;
+
     /// <summary>Calls DevTools. What waits for this goes on only after WebView2 is done with the answer: it hands answers out from the
     /// middle of its list of calls, and crashes if the view is closed there, which .NET would otherwise do on the spot.</summary>
     public static async Task<string> Devtools(CoreWebView2 core, string method, string parameters = "{}")

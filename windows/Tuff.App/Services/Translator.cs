@@ -118,7 +118,7 @@ public static class Translator
         view.Core.SetVirtualHostNameToFolderMapping(Host, Paths.Beside(@"Pages\translate"), CoreWebView2HostResourceAccessKind.DenyCors);
         Directory.CreateDirectory(Folder);
         view.Core.SetVirtualHostNameToFolderMapping(ModelsHost, Folder, CoreWebView2HostResourceAccessKind.Allow);
-        view.Core.ProcessFailed += (_, _) => App.OnUi(() => _ = Close());
+        view.Core.ProcessFailed += (sender, e) => { if (Engine.EndsPage(e)) App.OnUi(() => { if (s_view == view) _ = Close(); }); };
         if (await view.Go($"https://{Host}/index.html")) return view;
         await Close();
         throw new IOException("The translator didn’t open.");

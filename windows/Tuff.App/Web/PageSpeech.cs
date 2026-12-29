@@ -38,7 +38,7 @@ public static class PageSpeech
         };
         // Another document: nobody is left to hear the rest.
         core.ContentLoading += (_, _) => StopAll(core);
-        core.ProcessFailed += (_, _) => StopAll(core);
+        core.ProcessFailed += (_, e) => { if (Engine.EndsPage(e)) StopAll(core); };
         try { await core.AddScriptToExecuteOnDocumentCreatedAsync(s_script); }
         catch (Exception e) when (e is COMException or InvalidOperationException) { Log.Write($"Speech to text: {e.Message}"); }
     }

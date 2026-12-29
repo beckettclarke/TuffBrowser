@@ -72,7 +72,7 @@ public sealed class ExtensionPopup
         Prepare(_window, core, _record, () => _close());
         core.WindowCloseRequested += (_, _) => _close();
         core.WebMessageReceived += (_, e) => Heard(e.WebMessageAsJson);
-        core.ProcessFailed += (_, _) => App.OnUi(() => _close());
+        core.ProcessFailed += (_, e) => { if (Engine.EndsPage(e)) App.OnUi(() => _close()); };
         await core.AddScriptToExecuteOnDocumentCreatedAsync(Script);
         if (!_closed && !await Go(core, popup) && !_closed) { _close(); throw new InvalidOperationException("its popup didn’t open"); }
         // One that never says how big it is.
