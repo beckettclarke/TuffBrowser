@@ -1,4 +1,5 @@
 import ImageIO
+import PDFKit
 import UniformTypeIdentifiers
 import XCTest
 @testable import Tuff
@@ -383,5 +384,107 @@ final class ImageViewerTests: XCTestCase {
         // A crop running off the picture is cut to it.
         session.crop = CGRect(x: 40, y: 20, width: 100, height: 100)
         XCTAssertEqual(session.outputSize, CGSize(width: 20, height: 10))
+    }
+
+    // MARK: Snapshots for extensions
+
+    func testImageViewerSnapshotShowsPictureRightSideUpAndHonorsClip() throws {
+        let red: (UInt8, UInt8, UInt8, UInt8) = (255, 0, 0, 255)
+        let blue: (UInt8, UInt8, UInt8, UInt8) = (0, 0, 255, 255)
+        // Top half red, bottom half blue, 200×200.
+        let file = write([filled(200, 200) { _, y in y < 100 ? red : blue }], name: "split.png", type: .png)
+        let viewer = PDFViewer(url: file, filename: "split.png", format: .image, tab: nil)
+        let opened = expectation(description: "image opens")
+        viewer.open(file: file) { opened.fulfill() }
+        wait(for: [opened], timeout: 5)
+
+        let fullDone = expectation(description: "full snapshot")
+        var fullImage: NSImage?
+        viewer.snapshot(viewport: CGSize(width: 400, height: 300), scale: 1) {
+            fullImage = $0
+            fullDone.fulfill()
+        }
+        wait(for: [fullDone], timeout: 5)
+
+        let rendered = try XCTUnwrap(fullImage)
+        XCTAssertEqual(rendered.size, CGSize(width: 400, height: 300))
+        let cg = try XCTUnwrap(rendered.cgImage(forProposedRect: nil, context: nil, hints: nil))
+        XCTAssertEqual(cg.width, 400)
+        XCTAssertEqual(cg.height, 300)
+        // Centered 200×200 picture sits at x: 100..<300, y: 50..<250 (top-down):
+        // y=90 is in the red top half, y=210 is in the blue bottom half.
+        let topPixel = try XCTUnwrap(PixelSample.read(cg, x: 200, y: 90))
+        let bottomPixel = try XCTUnwrap(PixelSample.read(cg, x: 200, y: 210))
+        XCTAssertGreaterThan(topPixel.r, 0.9)
+        XCTAssertLessThan(topPixel.b, 0.1)
+        XCTAssertGreaterThan(bottomPixel.b, 0.9)
+        XCTAssertLessThan(bottomPixel.r, 0.1)
+
+        // Clipped to the lower (blue) half in top-down viewport coordinates.
+        let clipDone = expectation(description: "clipped snapshot")
+        var clippedImage: NSImage?
+        viewer.snapshot(viewport: CGSize(width: 400, height: 300), rect: CGRect(x: 150, y: 160, width: 100, height: 80), scale: 1) {
+            clippedImage = $0
+            clipDone.fulfill()
+        }
+        wait(for: [clipDone], timeout: 5)
+
+        let clipped = try XCTUnwrap(clippedImage)
+        XCTAssertEqual(clipped.size, CGSize(width: 100, height: 80))
+        let clippedCG = try XCTUnwrap(clipped.cgImage(forProposedRect: nil, context: nil, hints: nil))
+        let clipCenter = try XCTUnwrap(PixelSample.read(clippedCG, x: 50, y: 40))
+        XCTAssertGreaterThan(clipCenter.b, 0.9)
+        XCTAssertLessThan(clipCenter.r, 0.1)
+
+        // Scaled to a requested snapshotWidth.
+        let widthDone = expectation(description: "scaled width snapshot")
+        var scaledImage: NSImage?
+        viewer.snapshot(viewport: CGSize(width: 400, height: 300), scale: 1, snapshotWidth: 200) {
+            scaledImage = $0
+            widthDone.fulfill()
+        }
+        wait(for: [widthDone], timeout: 5)
+        XCTAssertEqual(scaledImage?.size, CGSize(width: 200, height: 150))
+
+        viewer.close()
+    }
+
+    func testPDFViewerSnapshotRendersPageRightSideUp() throws {
+        let file = folder.appendingPathComponent("sample.pdf")
+        var box = CGRect(x: 0, y: 0, width: 200, height: 200)
+        let pdfContext = try XCTUnwrap(CGContext(file as CFURL, mediaBox: &box, nil))
+        pdfContext.beginPDFPage(nil)
+        // PDF space is bottom-up: y 100..200 is the top half (green), y 0..100 is the bottom half (red).
+        pdfContext.setFillColor(CGColor(red: 0, green: 1, blue: 0, alpha: 1))
+        pdfContext.fill(CGRect(x: 0, y: 100, width: 200, height: 100))
+        pdfContext.setFillColor(CGColor(red: 1, green: 0, blue: 0, alpha: 1))
+        pdfContext.fill(CGRect(x: 0, y: 0, width: 200, height: 100))
+        pdfContext.endPDFPage()
+        pdfContext.closePDF()
+
+        let viewer = PDFViewer(url: file, filename: "sample.pdf", format: .pdf, tab: nil)
+        let opened = expectation(description: "pdf opens")
+        viewer.open(file: file) { opened.fulfill() }
+        wait(for: [opened], timeout: 5)
+
+        let done = expectation(description: "pdf snapshot")
+        var shot: NSImage?
+        viewer.snapshot(viewport: CGSize(width: 300, height: 300), scale: 1) {
+            shot = $0
+            done.fulfill()
+        }
+        wait(for: [done], timeout: 5)
+
+        let rendered = try XCTUnwrap(shot)
+        XCTAssertEqual(rendered.size, CGSize(width: 300, height: 300))
+        let cg = try XCTUnwrap(rendered.cgImage(forProposedRect: nil, context: nil, hints: nil))
+        let topPixel = try XCTUnwrap(PixelSample.read(cg, x: 150, y: 80))
+        let bottomPixel = try XCTUnwrap(PixelSample.read(cg, x: 150, y: 220))
+        XCTAssertGreaterThan(topPixel.g, 0.9)
+        XCTAssertLessThan(topPixel.r, 0.1)
+        XCTAssertGreaterThan(bottomPixel.r, 0.9)
+        XCTAssertLessThan(bottomPixel.g, 0.1)
+
+        viewer.close()
     }
 }

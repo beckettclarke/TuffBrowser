@@ -2,6 +2,7 @@ import AppKit
 import Observation
 import PDFKit
 import Quartz
+import QuickLookThumbnailing
 import SwiftUI
 import UniformTypeIdentifiers
 import WebKit
@@ -40,7 +41,11 @@ final class PDFViewer: NSObject {
     let url: URL
     let format: DocumentFormat
     var filename: String
-    var phase: Phase = .downloading
+    var phase: Phase = .downloading {
+        didSet {
+            if (oldValue == .downloading) != (phase == .downloading) { tab?.updateLoading() }
+        }
+    }
     var receivedBytes: Int64 = 0
     var expectedBytes: Int64 = -1
     private(set) var document: PDFDocument?
@@ -160,6 +165,193 @@ final class PDFViewer: NSObject {
 
     /// What the tab and window title show.
     var displayTitle: String { image?.title(for: filename) ?? documentTitle ?? filename }
+
+    /// Captures what the viewer is showing (an image, PDF page, or office document preview) in the
+    /// same top-down viewport coordinates as `WKWebView.takeSnapshot`. Used by extensions and tab
+    /// previews so they see the document instead of the blank placeholder page behind the viewer.
+    func snapshot(
+        viewport: CGSize,
+        rect: CGRect? = nil,
+        scale: CGFloat = 2,
+        snapshotWidth: CGFloat? = nil,
+        wholeContent: Bool = false,
+        completion: @escaping (NSImage?) -> Void
+    ) {
+        guard isReady else { completion(nil); return }
+        if let image {
+            image.snapshot(
+                viewport: viewport, rect: rect, scale: scale,
+                snapshotWidth: snapshotWidth, wholeImage: wholeContent, completion: completion
+            )
+            return
+        }
+        if isPDFReady, let document {
+            completion(snapshotPDF(document: document, viewport: viewport, rect: rect, scale: scale, snapshotWidth: snapshotWidth))
+            return
+        }
+        if quickLook != nil, let fileURL {
+            snapshotOffice(file: fileURL, viewport: viewport, rect: rect, scale: scale, snapshotWidth: snapshotWidth, completion: completion)
+            return
+        }
+        completion(nil)
+    }
+
+    private func snapshotPDF(document: PDFDocument, viewport: CGSize, rect: CGRect?, scale: CGFloat, snapshotWidth: CGFloat?) -> NSImage? {
+        let viewSize: CGSize
+        if viewport.width >= 1, viewport.height >= 1 {
+            viewSize = viewport
+        } else if view.bounds.width >= 1, view.bounds.height >= 1 {
+            viewSize = view.bounds.size
+        } else {
+            viewSize = CGSize(width: 1000, height: 800)
+        }
+        let captureRect = (rect.flatMap { !$0.isNull && !$0.isEmpty ? $0 : nil }) ?? CGRect(origin: .zero, size: viewSize)
+        let pointSize: CGSize
+        if let snapshotWidth, snapshotWidth > 0, captureRect.width > 0 {
+            pointSize = CGSize(width: snapshotWidth, height: max(1, (snapshotWidth * captureRect.height / captureRect.width).rounded()))
+        } else {
+            pointSize = captureRect.size
+        }
+        let pixelScale = Self.clampedSnapshotScale(scale, for: pointSize)
+        let pixelWidth = max(1, Int((pointSize.width * pixelScale).rounded()))
+        let pixelHeight = max(1, Int((pointSize.height * pixelScale).rounded()))
+
+        guard let context = CGContext(
+            data: nil, width: pixelWidth, height: pixelHeight, bitsPerComponent: 8, bytesPerRow: 0,
+            space: CGColorSpace(name: CGColorSpace.sRGB)!,
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ) else { return nil }
+
+        let sx = CGFloat(pixelWidth) / max(1, captureRect.width)
+        let sy = CGFloat(pixelHeight) / max(1, captureRect.height)
+        let toBottomUp = { (r: CGRect) in
+            CGRect(
+                x: (r.minX - captureRect.minX) * sx,
+                y: CGFloat(pixelHeight) - (r.maxY - captureRect.minY) * sy,
+                width: r.width * sx,
+                height: r.height * sy
+            )
+        }
+
+        let appAppearance = tab?.browser?.window?.effectiveAppearance ?? NSApp?.effectiveAppearance
+        let dark = appAppearance?.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+        let tint = tab?.browser?.currentTint ?? NSColor(white: dark ? 0.14 : 0.88, alpha: 1)
+        context.setFillColor(PDFPalette(tint: tint, dark: dark).canvas.cgColor)
+        context.fill(CGRect(x: 0, y: 0, width: pixelWidth, height: pixelHeight))
+
+        let drawPage = { (page: PDFPage, topDownRect: CGRect) in
+            let dest = toBottomUp(topDownRect)
+            let box = page.bounds(for: .cropBox)
+            let rotated = page.rotation % 180 != 0 ? CGSize(width: box.height, height: box.width) : box.size
+            guard dest.width > 0, dest.height > 0, rotated.width > 0, rotated.height > 0 else { return }
+            context.saveGState()
+            context.setFillColor(CGColor(gray: 1, alpha: 1))
+            context.fill(dest)
+            context.clip(to: dest)
+            context.translateBy(x: dest.minX, y: dest.minY)
+            context.scaleBy(x: dest.width / rotated.width, y: dest.height / rotated.height)
+            page.draw(with: .cropBox, to: context)
+            context.restoreGState()
+        }
+
+        let visible = view.bounds.width >= 1 && view.bounds.height >= 1 ? view.visiblePages : []
+        if !visible.isEmpty {
+            let offsetX = (viewSize.width - view.bounds.width) / 2
+            let offsetY = (viewSize.height - view.bounds.height) / 2
+            for page in visible {
+                let rectInView = view.convert(page.bounds(for: .cropBox), from: page)
+                let topDown = CGRect(
+                    x: rectInView.minX + offsetX,
+                    y: (view.bounds.height - rectInView.maxY) + offsetY,
+                    width: rectInView.width,
+                    height: rectInView.height
+                )
+                drawPage(page, topDown)
+            }
+        } else if let page = document.page(at: min(max(0, pageIndex), max(0, document.pageCount - 1))) {
+            let box = page.bounds(for: .cropBox)
+            let rotated = page.rotation % 180 != 0 ? CGSize(width: box.height, height: box.width) : box.size
+            if rotated.width > 0, rotated.height > 0 {
+                let margin = min(20, min(viewSize.width, viewSize.height) * 0.08)
+                let room = CGSize(width: max(1, viewSize.width - margin * 2), height: max(1, viewSize.height - margin * 2))
+                let fit = min(room.width / rotated.width, room.height / rotated.height)
+                let w = rotated.width * fit, h = rotated.height * fit
+                drawPage(page, CGRect(x: (viewSize.width - w) / 2, y: (viewSize.height - h) / 2, width: w, height: h))
+            }
+        }
+
+        guard let cgImage = context.makeImage() else { return nil }
+        return NSImage(cgImage: cgImage, size: pointSize)
+    }
+
+    private func snapshotOffice(
+        file: URL, viewport: CGSize, rect: CGRect?, scale: CGFloat, snapshotWidth: CGFloat?,
+        completion: @escaping (NSImage?) -> Void
+    ) {
+        let viewSize = viewport.width >= 1 && viewport.height >= 1 ? viewport : CGSize(width: 1000, height: 800)
+        let captureRect = (rect.flatMap { !$0.isNull && !$0.isEmpty ? $0 : nil }) ?? CGRect(origin: .zero, size: viewSize)
+        let pointSize: CGSize
+        if let snapshotWidth, snapshotWidth > 0, captureRect.width > 0 {
+            pointSize = CGSize(width: snapshotWidth, height: max(1, (snapshotWidth * captureRect.height / captureRect.width).rounded()))
+        } else {
+            pointSize = captureRect.size
+        }
+        let pixelScale = Self.clampedSnapshotScale(scale, for: pointSize)
+        let request = QLThumbnailGenerator.Request(
+            fileAt: file, size: viewSize, scale: pixelScale, representationTypes: .thumbnail
+        )
+        let appAppearance = tab?.browser?.window?.effectiveAppearance ?? NSApp?.effectiveAppearance
+        let dark = appAppearance?.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+        let tint = tab?.browser?.currentTint ?? NSColor(white: dark ? 0.14 : 0.88, alpha: 1)
+        let background = PDFPalette(tint: tint, dark: dark).canvas.cgColor
+        QLThumbnailGenerator.shared.generateBestRepresentation(for: request) { representation, _ in
+            guard let cgImage = representation?.cgImage else {
+                DispatchQueue.main.async { completion(nil) }
+                return
+            }
+            let pixelWidth = max(1, Int((pointSize.width * pixelScale).rounded()))
+            let pixelHeight = max(1, Int((pointSize.height * pixelScale).rounded()))
+            guard let context = CGContext(
+                data: nil, width: pixelWidth, height: pixelHeight, bitsPerComponent: 8, bytesPerRow: 0,
+                space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+            ) else {
+                DispatchQueue.main.async { completion(nil) }
+                return
+            }
+            context.setFillColor(background)
+            context.fill(CGRect(x: 0, y: 0, width: pixelWidth, height: pixelHeight))
+            let sx = CGFloat(pixelWidth) / max(1, captureRect.width)
+            let sy = CGFloat(pixelHeight) / max(1, captureRect.height)
+            let margin = min(20, min(viewSize.width, viewSize.height) * 0.08)
+            let room = CGSize(width: max(1, viewSize.width - margin * 2), height: max(1, viewSize.height - margin * 2))
+            let iw = CGFloat(cgImage.width), ih = CGFloat(cgImage.height)
+            let fit = min(room.width / max(1, iw), room.height / max(1, ih))
+            let w = iw * fit, h = ih * fit
+            let topDown = CGRect(x: (viewSize.width - w) / 2, y: (viewSize.height - h) / 2, width: w, height: h)
+            let dest = CGRect(
+                x: (topDown.minX - captureRect.minX) * sx,
+                y: CGFloat(pixelHeight) - (topDown.maxY - captureRect.minY) * sy,
+                width: topDown.width * sx,
+                height: topDown.height * sy
+            )
+            context.interpolationQuality = .high
+            context.draw(cgImage, in: dest)
+            let rendered = context.makeImage().map { NSImage(cgImage: $0, size: pointSize) }
+            DispatchQueue.main.async { completion(rendered) }
+        }
+    }
+
+    private static func clampedSnapshotScale(_ scale: CGFloat, for pointSize: CGSize) -> CGFloat {
+        let maxPixels: CGFloat = 60_000_000
+        let maxSide: CGFloat = 16_384
+        var pixelScale = max(1, scale)
+        let area = pointSize.width * pointSize.height
+        if area * pixelScale * pixelScale > maxPixels { pixelScale = (maxPixels / max(1, area)).squareRoot() }
+        let longest = max(pointSize.width, pointSize.height)
+        if longest * pixelScale > maxSide { pixelScale = maxSide / max(1, longest) }
+        return pixelScale
+    }
 
     // MARK: Telling PDFs apart
 

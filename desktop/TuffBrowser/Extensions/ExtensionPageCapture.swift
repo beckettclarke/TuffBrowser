@@ -33,7 +33,7 @@ enum ExtensionPageCapture {
             let scale = (options["scale"] as? NSNumber)?.doubleValue ?? webView.window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2
             let jpeg = (options["format"] as? String) == "jpeg"
             let quality = (options["quality"] as? NSNumber)?.doubleValue ?? 92
-            webView.takeSnapshot(with: configuration) { image, error in
+            tab.captureSnapshot(configuration: configuration, backingScale: scale) { image, error in
                 guard let image else { return fail(error ?? Failure("The page couldn’t be captured.")) }
                 guard let data = encode(image, scale: scale, jpeg: jpeg, quality: quality) else {
                     return fail(Failure("The picture couldn’t be encoded."))

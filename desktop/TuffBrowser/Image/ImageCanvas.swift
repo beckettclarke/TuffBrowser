@@ -185,6 +185,14 @@ final class ImageCanvasView: NSView {
         if layer.magnificationFilter != filter { layer.magnificationFilter = filter }
     }
 
+    /// Where the picture sits in `canvas`, in top-down points (matching `WKSnapshotConfiguration.rect`),
+    /// or nil before the canvas has been laid out.
+    func imageFrameInTopDown() -> CGRect? {
+        guard bounds.width >= 1, bounds.height >= 1, imageSize.width > 0, imageSize.height > 0 else { return nil }
+        let rect = content.convert(content.bounds, to: self)
+        return CGRect(x: rect.minX, y: bounds.height - rect.maxY, width: rect.width, height: rect.height)
+    }
+
     // MARK: Outline, shadow, grid
 
     /// Places the outline, shadow and transparency grid around where the picture is now.

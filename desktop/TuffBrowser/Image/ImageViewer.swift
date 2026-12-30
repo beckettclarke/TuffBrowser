@@ -92,6 +92,8 @@ final class ImageViewer {
     @ObservationIgnored private var analysisTask: Task<Void, Never>?
     /// The picture is being made ready to print.
     @ObservationIgnored private var printing = false
+    /// Callbacks waiting for `fullReady` (so extension captures get the full picture, not the 320 px preview).
+    @ObservationIgnored private var fullReadyWaiters: [() -> Void] = []
 
     private static let inspectorKey = "image.inspectorVisible"
     private static let gridKey = "image.transparencyGrid"
@@ -140,6 +142,7 @@ final class ImageViewer {
             guard let document = ImageDocument(file: file) else {
                 DispatchQueue.main.async {
                     guard let self, self.generation == gen else { return }
+                    self.flushFullReadyWaiters()
                     completion(false)
                 }
                 return
@@ -178,9 +181,160 @@ final class ImageViewer {
                     self.redraw()
                 }
                 self.fullReady = true
+                self.flushFullReadyWaiters()
                 if document.isAnimated { self.play() }
             }
         }
+    }
+
+    /// Runs `body` once the full-size image has decoded (at once if it already has, or if no
+    /// image is loading). Also flushes if the viewer closes or reloads.
+    func whenFullReady(_ body: @escaping () -> Void) {
+        if fullReady || document == nil {
+            body()
+            return
+        }
+        fullReadyWaiters.append(body)
+    }
+
+    private func flushFullReadyWaiters() {
+        guard !fullReadyWaiters.isEmpty else { return }
+        let waiters = fullReadyWaiters
+        fullReadyWaiters = []
+        for waiter in waiters { waiter() }
+    }
+
+    /// Renders what the viewer shows (without its floating controls) into an `NSImage` matching
+    /// `WKWebView.takeSnapshot` coordinates (top-down points in `viewport`). Works for background
+    /// tabs whose canvas isn't mounted in a window.
+    func snapshot(
+        viewport: CGSize,
+        rect: CGRect? = nil,
+        scale: CGFloat = 2,
+        snapshotWidth: CGFloat? = nil,
+        wholeImage: Bool = false,
+        completion: @escaping (NSImage?) -> Void
+    ) {
+        whenFullReady { [weak self] in
+            guard let self, let shown = self.shown else { completion(nil); return }
+            let imageSize = self.orientedSize.width > 0 && self.orientedSize.height > 0
+                ? self.orientedSize
+                : CGSize(width: shown.width, height: shown.height)
+            let viewSize: CGSize
+            if viewport.width >= 1, viewport.height >= 1 {
+                viewSize = viewport
+            } else if self.canvas.bounds.width >= 1, self.canvas.bounds.height >= 1 {
+                viewSize = self.canvas.bounds.size
+            } else {
+                let fit = min(1, 1200 / max(1, imageSize.width), 800 / max(1, imageSize.height))
+                viewSize = CGSize(width: max(1, (imageSize.width * fit).rounded()), height: max(1, (imageSize.height * fit).rounded()))
+            }
+
+            let imageRect: CGRect
+            if !wholeImage, self.zoomMode != .fit, let laidOut = self.canvas.imageFrameInTopDown(),
+               abs(self.canvas.bounds.width - viewSize.width) <= 2, abs(self.canvas.bounds.height - viewSize.height) <= 2 {
+                imageRect = laidOut
+            } else {
+                let margin = min(28, min(viewSize.width, viewSize.height) * 0.1)
+                let room = CGSize(width: max(1, viewSize.width - margin * 2), height: max(1, viewSize.height - margin * 2))
+                let fit = min(1, room.width / max(1, imageSize.width), room.height / max(1, imageSize.height))
+                let w = imageSize.width * fit, h = imageSize.height * fit
+                imageRect = CGRect(x: (viewSize.width - w) / 2, y: (viewSize.height - h) / 2, width: w, height: h)
+            }
+
+            let captureRect: CGRect
+            if let rect, !rect.isNull, !rect.isEmpty {
+                captureRect = rect
+            } else {
+                captureRect = CGRect(origin: .zero, size: viewSize)
+            }
+
+            let pointSize: CGSize
+            if let snapshotWidth, snapshotWidth > 0, captureRect.width > 0 {
+                pointSize = CGSize(width: snapshotWidth, height: max(1, (snapshotWidth * captureRect.height / captureRect.width).rounded()))
+            } else {
+                pointSize = captureRect.size
+            }
+            let maxPixels: CGFloat = 60_000_000
+            let maxSide: CGFloat = 16_384
+            var pixelScale = max(1, scale)
+            let area = pointSize.width * pointSize.height
+            if area * pixelScale * pixelScale > maxPixels { pixelScale = (maxPixels / max(1, area)).squareRoot() }
+            let longest = max(pointSize.width, pointSize.height)
+            if longest * pixelScale > maxSide { pixelScale = maxSide / max(1, longest) }
+            let pixelWidth = max(1, Int((pointSize.width * pixelScale).rounded()))
+            let pixelHeight = max(1, Int((pointSize.height * pixelScale).rounded()))
+
+            guard let context = CGContext(
+                data: nil, width: pixelWidth, height: pixelHeight, bitsPerComponent: 8, bytesPerRow: 0,
+                space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+            ) else { completion(nil); return }
+
+            let sx = CGFloat(pixelWidth) / max(1, captureRect.width)
+            let sy = CGFloat(pixelHeight) / max(1, captureRect.height)
+            let toBottomUp = { (r: CGRect) in
+                CGRect(
+                    x: (r.minX - captureRect.minX) * sx,
+                    y: CGFloat(pixelHeight) - (r.maxY - captureRect.minY) * sy,
+                    width: r.width * sx,
+                    height: r.height * sy
+                )
+            }
+
+            let appAppearance = self.tab?.browser?.window?.effectiveAppearance ?? NSApp?.effectiveAppearance
+            let dark = appAppearance?.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+            let tint = self.tab?.browser?.currentTint ?? NSColor(white: dark ? 0.14 : 0.88, alpha: 1)
+            let palette = PDFPalette(tint: tint, dark: dark)
+            context.setFillColor(palette.canvas.cgColor)
+            context.fill(CGRect(x: 0, y: 0, width: pixelWidth, height: pixelHeight))
+
+            if let backdropImage = self.backdrop?.cgImage(forProposedRect: nil, context: nil, hints: nil),
+               let appearance = self.appearance {
+                let viewBounds = toBottomUp(CGRect(origin: .zero, size: viewSize))
+                let bw = CGFloat(backdropImage.width), bh = CGFloat(backdropImage.height)
+                if bw > 0, bh > 0 {
+                    let fill = max(viewBounds.width / bw, viewBounds.height / bh)
+                    let dw = bw * fill, dh = bh * fill
+                    context.interpolationQuality = .high
+                    context.draw(backdropImage, in: CGRect(x: viewBounds.midX - dw / 2, y: viewBounds.midY - dh / 2, width: dw, height: dh))
+                    let tone = BackdropTone.make(
+                        averageLuminance: appearance.backdropLuminance ?? appearance.averageLuminance,
+                        edgeLuminance: appearance.edgeLuminance, dark: dark
+                    )
+                    context.setFillColor(CGColor(gray: tone.towardsWhite ? 1 : 0, alpha: tone.amount))
+                    context.fill(viewBounds)
+                }
+            }
+
+            let destRect = toBottomUp(imageRect)
+            if self.transparencyGrid, self.info?.hasAlpha == true {
+                Self.drawTransparencyGrid(in: destRect, squarePoints: 8, scale: min(sx, sy), context: context)
+            }
+            let pointsPerPixel = imageRect.width / max(1, CGFloat(shown.width))
+            context.interpolationQuality = pointsPerPixel >= 3.99 ? .none : .high
+            context.draw(shown, in: destRect)
+
+            guard let cgImage = context.makeImage() else { completion(nil); return }
+            completion(NSImage(cgImage: cgImage, size: pointSize))
+        }
+    }
+
+    private static func drawTransparencyGrid(in rect: CGRect, squarePoints: CGFloat, scale: CGFloat, context: CGContext) {
+        let step = max(4, (squarePoints * scale).rounded())
+        context.saveGState()
+        context.clip(to: rect)
+        context.setFillColor(CGColor(gray: 0.78, alpha: 1))
+        context.fill(rect)
+        context.setFillColor(CGColor(gray: 0.62, alpha: 1))
+        let cols = Int(ceil(rect.width / step))
+        let rows = Int(ceil(rect.height / step))
+        for row in 0..<rows {
+            for col in 0..<cols where (row + col) % 2 == 0 {
+                context.fill(CGRect(x: rect.minX + CGFloat(col) * step, y: rect.minY + CGFloat(row) * step, width: step, height: step))
+            }
+        }
+        context.restoreGState()
     }
 
     /// Lets go of the picture and everything made from it.
@@ -204,6 +358,7 @@ final class ImageViewer {
         zoomMode = .fit
         if tool != .none { tool = .none }
         liveText = .off
+        flushFullReadyWaiters()
     }
 
     private static func favicon(from image: CGImage) -> NSImage {

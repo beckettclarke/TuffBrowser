@@ -232,12 +232,12 @@ final class ExtensionCapture: NSObject, WKScriptMessageHandlerWithReply {
 
         switch session.source {
         case .tab(let tab):
-            guard let webView = tab.webView else {
+            guard tab.webView != nil || tab.pdf?.isReady == true else {
                 return finish(nil)
             }
             let config = WKSnapshotConfiguration()
             config.afterScreenUpdates = false
-            webView.takeSnapshot(with: config) { image, error in
+            tab.captureSnapshot(configuration: config) { image, error in
                 guard let image else {
                     if let error { return fail(error) }
                     return finish(nil)

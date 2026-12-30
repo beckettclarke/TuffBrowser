@@ -943,7 +943,7 @@ final class Tab: NSObject, Identifiable {
         guard isAwake, let webView, webView.bounds.width >= 40, webView.bounds.height >= 40 else { return }
         let config = WKSnapshotConfiguration()
         config.snapshotWidth = 240
-        webView.takeSnapshot(with: config) { [weak self] image, _ in
+        captureSnapshot(configuration: config) { [weak self] image, _ in
             guard let self, let image else { return }
             self.previewImage = image
         }
@@ -1076,7 +1076,7 @@ final class Tab: NSObject, Identifiable {
 
     /// Loading is the web view's, or finding out where a link leads (`LeaveCheck`).
     func updateLoading(_ view: WKWebView? = nil) {
-        let loading = (view ?? webView)?.isLoading ?? false || leaveCheck != nil
+        let loading = (view ?? webView)?.isLoading ?? false || leaveCheck != nil || pdf?.phase == .downloading
         guard isLoading != loading else { return }
         isLoading = loading
         browser?.tabDidChange(self, properties: .loading)

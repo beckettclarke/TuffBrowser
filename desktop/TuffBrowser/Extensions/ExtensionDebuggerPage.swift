@@ -248,6 +248,23 @@ extension ExtensionDebugger {
     /// `captureBeyondViewport`: WebKit only draws what's in the view, so the view is as tall as the page for a moment. Sections as tall as the
     /// window keep their height, and a picture of the page covers it meanwhile.
     @MainActor func captureBeyondViewport(_ params: [String: Any], session: Session, webView: WKWebView, scale: Double) async throws -> (NSImage, Double) {
+        if let tab = session.tab, tab.pdf?.isReady == true {
+            let configuration = WKSnapshotConfiguration()
+            var scale = scale
+            let hasClip = params["clip"] is [String: Any]
+            if let clip = params["clip"] as? [String: Any] {
+                let number = { (key: String) in (clip[key] as? NSNumber)?.doubleValue ?? 0 }
+                configuration.rect = CGRect(x: number("x"), y: number("y"), width: number("width"), height: number("height"))
+                if number("scale") > 0 { scale *= number("scale") }
+            }
+            let image: NSImage = try await withCheckedThrowingContinuation { continuation in
+                tab.captureSnapshot(configuration: configuration, backingScale: scale, wholeContent: !hasClip) { image, error in
+                    if let image { continuation.resume(returning: image) }
+                    else { continuation.resume(throwing: error ?? Failure.server("Unable to capture screenshot")) }
+                }
+            }
+            return (image, scale)
+        }
         guard let webView = webView as? TuffWebView else { throw Failure.server("Unable to capture screenshot") }
         @MainActor func measure() async throws -> [Double] {
             let script = "const d = document.documentElement, b = document.body; return [scrollX, scrollY, Math.max(d.scrollWidth, b ? b.scrollWidth : 0), Math.max(d.scrollHeight, b ? b.scrollHeight : 0)];"
@@ -319,8 +336,12 @@ extension ExtensionDebugger {
             let result = value as? [String: Any]
             changes += result?["changes"] as? Int ?? (result == nil ? 1 : 0)
             still = result?["still"] as? Bool ?? false
-            let hadRequests = session.network?.waitingFor(since: since).isEmpty == false
-            while session.network?.waitingFor(since: since).isEmpty == false, ProcessInfo.processInfo.systemUptime < deadline {
+            let viewerBusy = {
+                guard let pdf = session.tab?.pdf else { return false }
+                return pdf.phase == .downloading || (pdf.phase == .ready && pdf.image?.fullReady == false)
+            }
+            let hadRequests = session.network?.waitingFor(since: since).isEmpty == false || viewerBusy()
+            while (session.network?.waitingFor(since: since).isEmpty == false || viewerBusy()), ProcessInfo.processInfo.systemUptime < deadline {
                 try await Task.sleep(nanoseconds: 8_000_000)
             }
             guard session.tab?.webView === webView else { throw Failure.server("The tab isn’t loaded.") }
@@ -388,15 +409,20 @@ extension ExtensionDebugger {
     func traced(_ method: String, _ params: [String: Any], session: Session, webView: WKWebView, _ finish: @escaping (Any?) -> Void) -> (Any?) -> Void {
         guard let trace = session.trace, Self.tracedMethods.contains(method), params["type"] as? String != "mouseMoved" else { return finish }
         let start = trace.now
-        return { [weak webView] value in
+        return { [weak webView, weak tab = session.tab] value in
             finish(value)
             trace.add("action", method, detail: DebuggerTrace.describe(params), took: trace.now - start, at: start)
-            guard let webView, trace.wantsPicture(after: method, params) else { return }
+            guard trace.wantsPicture(after: method, params) else { return }
             let configuration = WKSnapshotConfiguration()
             configuration.snapshotWidth = 480
-            webView.takeSnapshot(with: configuration) { image, _ in
+            let record: (NSImage?, (any Error)?) -> Void = { image, _ in
                 guard let image, let data = ExtensionPageCapture.encode(image, scale: 1, jpeg: true, quality: 60) else { return }
                 trace.addPicture(data)
+            }
+            if let tab {
+                tab.captureSnapshot(configuration: configuration, completion: record)
+            } else if let webView {
+                webView.takeSnapshot(with: configuration, completionHandler: record)
             }
         }
     }

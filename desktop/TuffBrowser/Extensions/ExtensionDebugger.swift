@@ -628,7 +628,7 @@ final class ExtensionDebugger {
             tab.load(url, byExtension: true)
             finish(["frameId": Self.mainFrameID, "loaderId": UUID().uuidString])
         case "Page.reload":
-            if params["ignoreCache"] as? Bool == true { webView.reloadFromOrigin() } else { webView.reload() }
+            tab.reload(fromOrigin: params["ignoreCache"] as? Bool == true)
             done()
         case "Page.bringToFront":
             (tab.browser ?? BrowserState.shared).select(tab)
@@ -1116,24 +1116,29 @@ final class ExtensionDebugger {
     // MARK: Page
 
     private func captureScreenshot(_ params: [String: Any], session: Session, webView: WKWebView, finish: @escaping (Any?) -> Void, fail: @escaping (Error) -> Void) {
+        let configuration = WKSnapshotConfiguration()
+        configuration.afterScreenUpdates = true
+        var scale = Self.backingScaleFactor(for: webView, tab: session.tab)
+        if let clip = params["clip"] as? [String: Any] {
+            let number = { (key: String) in (clip[key] as? NSNumber)?.doubleValue ?? 0 }
+            let zoom = webView.pageZoom * webView.magnification
+            configuration.rect = CGRect(x: number("x") * zoom, y: number("y") * zoom, width: number("width") * zoom, height: number("height") * zoom)
+            if let s = (clip["scale"] as? NSNumber)?.doubleValue, s > 0 { scale *= s }
+        }
+        let jpeg = ["jpeg", "webp"].contains(params["format"] as? String ?? "png")
+        let quality = (params["quality"] as? NSNumber)?.doubleValue ?? 80
+        let encodeAndFinish: (NSImage?, (any Error)?) -> Void = { image, error in
+            guard let image, let data = ExtensionPageCapture.encode(image, scale: scale, jpeg: jpeg, quality: quality) else {
+                return fail(error ?? Failure.server("Unable to capture screenshot"))
+            }
+            finish(["data": data.base64EncodedString()])
+        }
+        if let tab = session.tab, tab.pdf?.isReady == true {
+            tab.captureSnapshot(configuration: configuration, backingScale: scale, completion: encodeAndFinish)
+            return
+        }
         withSyncedActivity(webView) {
-            let configuration = WKSnapshotConfiguration()
-            configuration.afterScreenUpdates = true
-            var scale = Self.backingScaleFactor(for: webView, tab: session.tab)
-            if let clip = params["clip"] as? [String: Any] {
-                let number = { (key: String) in (clip[key] as? NSNumber)?.doubleValue ?? 0 }
-                let zoom = webView.pageZoom * webView.magnification
-                configuration.rect = CGRect(x: number("x") * zoom, y: number("y") * zoom, width: number("width") * zoom, height: number("height") * zoom)
-                if let s = (clip["scale"] as? NSNumber)?.doubleValue, s > 0 { scale *= s }
-            }
-            let jpeg = ["jpeg", "webp"].contains(params["format"] as? String ?? "png")
-            let quality = (params["quality"] as? NSNumber)?.doubleValue ?? 80
-            webView.takeSnapshot(with: configuration) { image, error in
-                guard let image, let data = ExtensionPageCapture.encode(image, scale: scale, jpeg: jpeg, quality: quality) else {
-                    return fail(error ?? Failure.server("Unable to capture screenshot"))
-                }
-                finish(["data": data.base64EncodedString()])
-            }
+            webView.takeSnapshot(with: configuration, completionHandler: encodeAndFinish)
         }
     }
 

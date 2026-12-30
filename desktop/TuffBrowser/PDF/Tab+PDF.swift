@@ -27,6 +27,7 @@ extension Tab {
         }
         pdfAwaitingCommit = true
         withAnimation(Motion.quick) { pdf = viewer }
+        updateLoading()
         if url != self.url {
             self.url = url
             browser?.tabDidChange(self, properties: .URL)
@@ -102,6 +103,38 @@ extension Tab {
         guard let viewer = pdf else { return }
         viewer.close()
         withAnimation(Motion.quick) { pdf = nil }
+        updateLoading()
+    }
+
+    /// Captures what the tab is showing: Tuff's image / PDF / office viewer when one is up,
+    /// otherwise WebKit's snapshot of the page.
+    func captureSnapshot(
+        configuration: WKSnapshotConfiguration,
+        backingScale: CGFloat? = nil,
+        wholeContent: Bool = false,
+        completion: @escaping (NSImage?, (any Error)?) -> Void
+    ) {
+        if let pdf, pdf.isReady {
+            let viewport = webView?.bounds.size ?? .zero
+            let scale = backingScale
+                ?? (webView?.window is DebuggerBackingWindow ? browser?.window?.backingScaleFactor : webView?.window?.backingScaleFactor)
+                ?? NSScreen.main?.backingScaleFactor
+                ?? 2
+            let rect: CGRect? = (configuration.rect.isNull || configuration.rect.isEmpty) ? nil : configuration.rect
+            let snapshotWidth = configuration.snapshotWidth.map { CGFloat($0.doubleValue) }
+            pdf.snapshot(viewport: viewport, rect: rect, scale: scale, snapshotWidth: snapshotWidth, wholeContent: wholeContent) { [weak self] image in
+                if let image {
+                    completion(image, nil)
+                } else if let webView = self?.webView {
+                    webView.takeSnapshot(with: configuration) { completion($0, $1) }
+                } else {
+                    completion(nil, nil)
+                }
+            }
+            return
+        }
+        guard let webView else { completion(nil, nil); return }
+        webView.takeSnapshot(with: configuration) { completion($0, $1) }
     }
 
     /// A PDF that never committed (stopped, or navigated away from mid-download): back to the

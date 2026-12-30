@@ -109,7 +109,7 @@ extension Tab: WKWebExtensionTab {
     }
 
     func takeSnapshot(using configuration: WKSnapshotConfiguration, for context: WKWebExtensionContext, completionHandler: @escaping (NSImage?, (any Error)?) -> Void) {
-        guard let webView else { completionHandler(nil, nil); return }
+        guard webView != nil || pdf?.isReady == true else { completionHandler(nil, nil); return }
         // WebKit asks for `tabs.captureVisibleTab` with a zero rect, which snapshots nothing (an
         // empty "data:," image); the whole page is meant, which is what a null rect gives.
         var configuration = configuration
@@ -117,9 +117,7 @@ extension Tab: WKWebExtensionTab {
             configuration = configuration.copy() as! WKSnapshotConfiguration
             configuration.rect = .null
         }
-        webView.takeSnapshot(with: configuration) { image, error in
-            completionHandler(image, error)
-        }
+        captureSnapshot(configuration: configuration, completion: completionHandler)
     }
 
     func duplicate(
