@@ -31,6 +31,7 @@ LaunchClock.mark("app")
 #endif
 ExceptionLog.install()
 PopoverResizing.install()
+FullScreenVideo.install()
 // Hosting unit tests (TuffBrowserTests): don't open windows, restore the session or start
 // extensions — the tests only call into the app's code, and must never touch the real profile.
 let hostingTests = ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil

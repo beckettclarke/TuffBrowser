@@ -140,6 +140,32 @@ final class VideoTests: XCTestCase {
 
     // MARK: - What counts as a video
 
+    @MainActor
+    func testFullScreenPlayerDetection() async throws {
+        let view = WKWebView(frame: CGRect(x: 0, y: 0, width: 900, height: 600))
+        view.loadHTMLString("""
+        <!doctype html><title>Players</title>
+        <div id="player"><video style="position:fixed; inset:0; width:100vw; height:100vh"></video></div>
+        <div id="article"><video width="80" height="45"></video></div>
+        <iframe></iframe>
+        """, baseURL: nil)
+        try await settle("the players") { view.title == "Players" && !view.isLoading }
+        // Simulate the element WebKit picked without taking over the screen.
+        let kinds = try await view.evaluateJavaScript("""
+        (() => {
+          function kind(selector) {
+            const root = document.querySelector(selector);
+            Object.defineProperty(document, 'fullscreenElement', { configurable: true, value: root });
+            return \(FullScreenVideo.playerScript);
+          }
+          const results = ['video', '#player', 'html', '#article', 'iframe'].map(kind);
+          document.querySelector('video').style.visibility = 'hidden';
+          return results.concat(kind('#player'));
+        })()
+        """) as? [String]
+        XCTAssertEqual(kinds, ["video", "video", "video", "other", "frame", "other"])
+    }
+
     func testVideoDetection() throws {
         let script = folder.appendingPathComponent("app.ts")
         try Data(String(repeating: "export const x = 1;\n", count: 60).utf8).write(to: script)
