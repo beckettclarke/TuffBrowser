@@ -160,6 +160,9 @@ final class Tab: NSObject, Identifiable {
     /// The URL of a navigation that has started but not committed yet; what extensions read as
     /// `pendingUrl` on a tab. Cleared when the load commits, fails, or the web view goes away.
     @ObservationIgnored var pendingURL: URL?
+    /// Guards the one-shot recovery when WebKit delivers an empty main-frame response (cold
+    /// Service Worker + redirect edge case) so it can never loop.
+    @ObservationIgnored var emptyResponseRetriedURL: URL?
     /// Downloaded PDFs this tab has shown, by address (`PDFViewer.key`), so Back, Forward and
     /// waking reopen them without fetching again. Deleted when the tab closes.
     @ObservationIgnored var pdfFiles: [String: URL] = [:]
@@ -932,6 +935,7 @@ final class Tab: NSObject, Identifiable {
         mediaFrame = nil
         hoveredLink = nil
         pendingURL = nil
+        emptyResponseRetriedURL = nil
         headerColor = nil
         canGoBack = false
         canGoForward = false
@@ -1110,6 +1114,7 @@ final class Tab: NSObject, Identifiable {
         }
         self.url = url
         pendingURL = url
+        emptyResponseRetriedURL = nil
         clearSavedInteractionState()
         loadingHome = homeURL.map { Self.samePage(url, $0) } ?? false
         if let webView {
@@ -1127,6 +1132,7 @@ final class Tab: NSObject, Identifiable {
     }
 
     func reload(fromOrigin: Bool = false) {
+        emptyResponseRetriedURL = nil
         guard let webView else { wake(); return }
         // A PDF fetches itself again, without a new history entry (its marks kept or let go first).
         if let pdf {

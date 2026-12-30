@@ -251,6 +251,38 @@ extension Tab: WKNavigationDelegate {
         LaunchClock.mark("policyResponse")
         #endif
         FramePolicy.note(navigationResponse.response, in: webView)
+        if Self.isEmptyMainFrameResponse(
+            isMainFrame: navigationResponse.isForMainFrame,
+            canShowMIMEType: navigationResponse.canShowMIMEType,
+            response: navigationResponse.response
+        ) {
+            let recovery = Self.emptyResponseRecovery(
+                pendingURL: pendingURL,
+                currentItemURL: webView.backForwardList.currentItem?.url,
+                webViewURL: webView.url,
+                tabURL: url,
+                alreadyRetried: emptyResponseRetriedURL
+            )
+            decisionHandler(.cancel)
+            guard let recovery else {
+                emptyResponseRetriedURL = nil
+                return
+            }
+            let target: URL
+            switch recovery {
+            case .reloadCurrent(let u), .load(let u): target = u
+            }
+            emptyResponseRetriedURL = target
+            DispatchQueue.main.async { [weak self, weak webView] in
+                guard let self, let webView, self.webView === webView, self.emptyResponseRetriedURL == target else { return }
+                switch recovery {
+                case .reloadCurrent: webView.reload()
+                case .load(let u): webView.load(URLRequest(url: u))
+                }
+            }
+            return
+        }
+        if navigationResponse.isForMainFrame { emptyResponseRetriedURL = nil }
         if navigationResponse.isForMainFrame, browser === BrowserState.shared, hostExtension == nil,
            let goal = ExtensionPageRedirects.shared.destination(for: navigationResponse.response, in: self) {
             decisionHandler(.cancel)
@@ -323,6 +355,33 @@ extension Tab: WKNavigationDelegate {
         if action.navigationType == .backForward { return true }
         let source: WKFrameInfo? = action.sourceFrame
         return source?.securityOrigin.protocol.lowercased() == InternalPage.scheme
+    }
+
+    /// How to recover when WebKit delivers an empty, URL-less `URLResponse`
+    /// (`canShowMIMEType == false`, `url == nil`, `mimeType == nil`) on a main-frame navigation
+    /// that redirected into a cold Service Worker's scope (notably the first visit to `youtube.com`
+    /// after launch). Allowing it makes WebKit commit `about:blank` while leaving the real URL on
+    /// `backForwardList.currentItem`; downloading it saves an empty file.
+    enum EmptyResponseRecovery: Equatable {
+        case reloadCurrent(URL)
+        case load(URL)
+    }
+
+    static func isEmptyMainFrameResponse(isMainFrame: Bool, canShowMIMEType: Bool, response: URLResponse) -> Bool {
+        isMainFrame && !canShowMIMEType && response.url == nil
+    }
+
+    static func emptyResponseRecovery(
+        pendingURL: URL?, currentItemURL: URL?, webViewURL: URL?, tabURL: URL?, alreadyRetried: URL?
+    ) -> EmptyResponseRecovery? {
+        let committedURL = pendingURL == nil ? (currentItemURL ?? webViewURL) : nil
+        guard let target = pendingURL ?? committedURL ?? tabURL,
+              ["http", "https"].contains(target.scheme?.lowercased() ?? ""),
+              alreadyRetried != target else { return nil }
+        if committedURL != nil, currentItemURL == target {
+            return .reloadCurrent(target)
+        }
+        return .load(target)
     }
 
     /// WebKit occasionally reports `canShowMIMEType == false` for ordinary pages (seen on a

@@ -3308,3 +3308,46 @@ final class ViewerLinkTests: XCTestCase {
         }
     }
 }
+
+final class EmptyMainFrameResponseTests: XCTestCase {
+    func testDetectsOnlyEmptyUnshowableMainFrameResponse() {
+        let empty = URLResponse()
+        XCTAssertTrue(Tab.isEmptyMainFrameResponse(isMainFrame: true, canShowMIMEType: false, response: empty))
+        XCTAssertFalse(Tab.isEmptyMainFrameResponse(isMainFrame: false, canShowMIMEType: false, response: empty))
+        XCTAssertFalse(Tab.isEmptyMainFrameResponse(isMainFrame: true, canShowMIMEType: true, response: empty))
+
+        let withURL = URLResponse(url: URL(string: "https://example.com/file.bin")!, mimeType: nil, expectedContentLength: 0, textEncodingName: nil)
+        XCTAssertFalse(Tab.isEmptyMainFrameResponse(isMainFrame: true, canShowMIMEType: false, response: withURL))
+
+        let html = HTTPURLResponse(url: URL(string: "https://www.youtube.com/")!, statusCode: 200, httpVersion: nil, headerFields: ["Content-Type": "text/html"])!
+        XCTAssertFalse(Tab.isEmptyMainFrameResponse(isMainFrame: true, canShowMIMEType: false, response: html))
+    }
+
+    func testRecoveryReloadsCommittedItemOrLoadsPendingTargetOnce() {
+        let youtube = URL(string: "https://www.youtube.com/")!
+        let example = URL(string: "https://example.com/")!
+
+        // When WebKit already committed the empty document, reload replaces it in place.
+        XCTAssertEqual(
+            Tab.emptyResponseRecovery(pendingURL: nil, currentItemURL: youtube, webViewURL: youtube, tabURL: youtube, alreadyRetried: nil),
+            .reloadCurrent(youtube)
+        )
+
+        // When the empty response arrives before commit, load the pending destination instead of reloading the prior page.
+        XCTAssertEqual(
+            Tab.emptyResponseRecovery(pendingURL: youtube, currentItemURL: example, webViewURL: example, tabURL: youtube, alreadyRetried: nil),
+            .load(youtube)
+        )
+
+        // Never retry the same URL twice.
+        XCTAssertNil(
+            Tab.emptyResponseRecovery(pendingURL: nil, currentItemURL: youtube, webViewURL: youtube, tabURL: youtube, alreadyRetried: youtube)
+        )
+
+        // Non-web schemes are never retried.
+        let blank = URL(string: "about:blank")!
+        XCTAssertNil(
+            Tab.emptyResponseRecovery(pendingURL: nil, currentItemURL: blank, webViewURL: blank, tabURL: blank, alreadyRetried: nil)
+        )
+    }
+}
