@@ -371,22 +371,46 @@ enum GenericHiding {
         // what a script put in out of order is found by the next full pass. Returns how long it
         // took, which sets how soon the next may run (`poll`).
         const elements = doc.getElementsByTagName('*');
-        let done = 0;
-        const sweep = (all) => {
+        let done = 0, cursor = -1, sliceCost = 0;
+        const scan = (start, budget) => {
           const began = performance.now();
           const n = elements.length;
-          for (let i = all || n < done ? 0 : done; i < n; i++) {
+          let i = start;
+          for (; i < n; i++) {
             const el = elements[i];
-            if (!el.hasAttributes()) continue;
-            const cls = el.getAttribute('class');
-            if (cls) classes(cls);
-            const idVal = el.getAttribute('id');
-            if (idVal) id(idVal);
-            const href = el.getAttribute('href');
-            if (href) link(href);
+            if (el.hasAttributes()) {
+              const cls = el.getAttribute('class');
+              if (cls) classes(cls);
+              const idVal = el.getAttribute('id');
+              if (idVal) id(idVal);
+              const tag = el.tagName;
+              if (tag === 'A' || tag === 'AREA') {
+                const href = el.getAttribute('href');
+                if (href) link(href);
+              }
+            }
+            if (budget > 0 && (i & 255) === 255 && performance.now() - began >= budget) {
+              i++;
+              break;
+            }
           }
+          const dt = performance.now() - began;
+          if (i < n) {
+            cursor = i;
+            sliceCost += dt;
+            return -1;
+          }
+          cursor = -1;
           done = n;
-          return performance.now() - began;
+          const total = sliceCost + dt;
+          sliceCost = 0;
+          return total;
+        };
+        const sweep = (all) => {
+          cursor = -1;
+          sliceCost = 0;
+          const n = elements.length;
+          return scan(all || n < done ? 0 : done, 0);
         };
         // Each batch of rules is a style sheet of its own: WebKit takes a sheet added at the end
         // as an addition, and restyles only what it can match. A rule put into a sheet already
@@ -440,34 +464,59 @@ enum GenericHiding {
         // After the document has loaded: a look at the number of elements once a second (which
         // costs nothing while the page stands still), sooner when the page changes size, and a
         // sweep every few seconds whatever happens, for a class set on an element already there.
-        // A sweep of a very large page takes a few milliseconds, so they are spaced to stay
-        // under a hundredth of the page's time.
-        let count = -1, swept = 0, every = 4000, cost = 0, hurried = false, watching = false;
+        // Post-load sweeps are time-sliced (~2 ms) so large DOMs never drop 60/120 Hz frames.
+        let count = -1, swept = 0, every = 4000, cost = 0, hurried = false, watching = false, periodic = false;
         const poll = () => {
           timer = 0;
           hurried = false;
           if (doc.hidden || stopped) return;
           const n = elements.length, now = performance.now();
           let next = 1000;
-          if (n !== count && now - swept >= cost * 100) {
+          if (cursor >= 0) {
+            const dt = scan(cursor, 2);
+            if (dt < 0) {
+              next = 50;
+            } else {
+              cost = dt;
+              swept = performance.now();
+              if (periodic) {
+                every = simple.length || complex.length ? 4000 : Math.min(every * 2, 16000);
+                periodic = false;
+              }
+            }
+          } else if (n !== count && now - swept >= Math.max(500, cost * 100)) {
+            const start = n > done ? done : 0;
             count = n;
-            swept = now;
             every = 4000;
-            cost = sweep(true);
-            next = 500;
+            periodic = false;
+            const dt = scan(start, 2);
+            if (dt < 0) {
+              next = 50;
+            } else {
+              cost = dt;
+              swept = performance.now();
+              next = 500;
+            }
           } else if (now - swept >= Math.max(every, cost * 200)) {
-            swept = now;
-            cost = sweep(true);
-            every = simple.length || complex.length ? 4000 : Math.min(every * 2, 16000);
+            periodic = true;
+            const dt = scan(0, 2);
+            if (dt < 0) {
+              next = 50;
+            } else {
+              cost = dt;
+              swept = performance.now();
+              every = simple.length || complex.length ? 4000 : Math.min(every * 2, 16000);
+              periodic = false;
+            }
           }
           flush();
           if (!stopped) timer = setTimeout(poll, next);
         };
         const soon = () => {
-          if (!watching || hurried || stopped || doc.hidden) return;
+          if (!watching || hurried || stopped || doc.hidden || cursor >= 0) return;
           hurried = true;
           clearTimeout(timer);
-          timer = setTimeout(poll, 120);
+          timer = setTimeout(poll, 250);
         };
         const watch = () => {
           if (watching) return;
