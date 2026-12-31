@@ -1625,7 +1625,7 @@ final class ContentBlockerFilterTests: XCTestCase {
         let generic = try XCTUnwrap(lists.first { list in list.contains { type($0) == "css-display-none" } })
         let hiding = try XCTUnwrap(generic.first { type($0) == "css-display-none" })
         XCTAssertEqual(trigger(hiding)?.count, 1)
-        XCTAssertEqual(trigger(hiding)?["url-filter"] as? String, ".*")
+        XCTAssertEqual(trigger(hiding)?["url-filter"] as? String, "^https?://")
         let off = try XCTUnwrap(generic.last)
         XCTAssertEqual(type(off), "ignore-previous-rules")
         XCTAssertEqual(trigger(off)?["if-domain"] as? [String], ["*quiet.example"])
@@ -1664,34 +1664,38 @@ final class ContentBlockerFilterTests: XCTestCase {
         XCTAssertTrue(own.lists.joined().contains("track"))
     }
 
-    func testGenericSelectorsReadingStyleAboveTheSubjectAreLeftOut() throws {
+    func testGenericSelectorsReadingStyleAttributeAreLeftOut() throws {
         for selector in [
             "html[lang] > body:not([style]) > div.captchaBody",
             ".wp-singular > div[data-sm][style*=\"2147483647\"] > iframe",
             "[STYLE] ~ div",
             "div:has([style])",
             ":not(.a [style]) .b",
-        ] {
-            XCTAssertTrue(FilterListParser.readsStyleAttributeAboveSubject(selector), selector)
-        }
-        for selector in [
             "div[style=\"position: fixed; inset: 0px; z-index: 2147483647;\"]",
             "[class^=\"div-gpt-ad\"]:not([style^=\"width: 1px; height: 1px; position: absolute;\"])",
             "#kt_player > div[style$=\"display: block;\"][style*=\"inset: 0px;\"]",
+        ] {
+            XCTAssertTrue(FilterListParser.readsStyleAttribute(selector), selector)
+        }
+        for selector in [
             ".ad > .banner",
             "a[href*=\"style\"] > img",
+            "[data-style=\"1\"]",
+            "div[title=\"[style]\"]",
         ] {
-            XCTAssertFalse(FilterListParser.readsStyleAttributeAboveSubject(selector), selector)
+            XCTAssertFalse(FilterListParser.readsStyleAttribute(selector), selector)
         }
         let rules = try rules("""
         ##body:not([style]) > .gate
         ##.gate[style] > img
+        ##div[style="position: fixed; inset: 0px;"]
         ##[data-banner]
+        example.com##div[style="width: 300px;"]
         """)
         let selectors = rules.compactMap { ($0["action"] as? [String: Any])?["selector"] as? String }
-        XCTAssertEqual(selectors, ["[data-banner]"])
+        XCTAssertEqual(Set(selectors), ["[data-banner]", "div[style=\"width: 300px;\"]"])
         // Not handed to the script either.
-        let parsed = FilterListParser.parse(["##.gate[style] > img\n##.banner"], validSelectors: { Set($0) })
+        let parsed = FilterListParser.parse(["##.gate[style] > img\n##div[style=\"x\"]\n##.banner"], validSelectors: { Set($0) })
         XCTAssertEqual(parsed.generic.simple, [".banner"])
         XCTAssertTrue(parsed.generic.keyed.isEmpty)
     }

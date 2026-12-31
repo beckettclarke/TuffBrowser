@@ -11,7 +11,7 @@ import Foundation
 /// filters and scriptlets are handled separately by `AdvancedContentBlocker`.
 struct FilterListParser {
     /// Bump when the output changes, so cached compiled lists are rebuilt.
-    static let version = 13
+    static let version = 14
 
     struct Result {
         /// Content rule lists as JSON, each under WebKit's 150,000-rule limit.
@@ -81,7 +81,7 @@ struct FilterListParser {
     }
     private var reportsReasons = false
 
-    static let styleAboveSubjectReason = "Hiding that tests [style] above the element is left out: it slows every page"
+    static let styleAttributeReason = "Generic hiding that tests [style] is left out: it disables lazy inline styles on every page"
 
     // MARK: Entry point
 
@@ -145,8 +145,8 @@ struct FilterListParser {
         parser.badFilters = badFilters
         if let marker = cosmeticMarker(in: line) {
             let selector = String(line[marker.upperBound...])
-            if line[..<marker.lowerBound].isEmpty, line[marker] == "##", readsStyleAttributeAboveSubject(selector) {
-                return styleAboveSubjectReason
+            if line[..<marker.lowerBound].isEmpty, line[marker] == "##", readsStyleAttribute(selector) {
+                return styleAttributeReason
             }
             parser.addCosmetic(line, marker: marker)
         } else {
@@ -388,7 +388,7 @@ struct FilterListParser {
         if isException, types.contains("document") {
             for regex in regexes where seenPageExceptions.insert(regex).inserted {
                 pageExceptions.append(
-                    ["trigger": ["url-filter": ".*", "if-top-url": [regex]], "action": ["type": "ignore-previous-rules"]]
+                    ["trigger": ["url-filter": "^https?://", "if-top-url": [regex]], "action": ["type": "ignore-previous-rules"]]
                 )
             }
             types.remove("document")
@@ -703,74 +703,67 @@ struct FilterListParser {
         return variants
     }
 
-    /// Whether a selector tests the `style` attribute anywhere but its subject (`[style] > img`,
-    /// `body:not([style]) .x`, `div:has([style])`). One such selector anywhere on a page makes
-    /// WebKit give up its lazy inline styles: every `element.style.x = …` is serialized back
-    /// into the attribute straight away and run through attribute invalidation, so the page can
-    /// re-check the selector. Animations and frameworks that set inline styles pay for that on
-    /// every change, on every site, so generic filters like these (a handful, for a few odd
-    /// sites) are left out.
-    static func readsStyleAttributeAboveSubject(_ selector: String) -> Bool {
-        let lowered = selector.lowercased()
-        guard lowered.contains("[style") else { return false }
-        return styleAttributeAboveSubject(in: lowered[...], nested: false)
-    }
-
-    /// Looks at one level of a selector list: brackets and quotes are skipped, each parenthesised
-    /// argument is looked at on its own. Inside a pseudo-class (`nested`), a combinator anywhere
-    /// near `[style` counts, as does any `[style` inside `:has(…)`.
-    private static func styleAttributeAboveSubject(in text: Substring, nested: Bool) -> Bool {
-        var depth = 0
-        var inBracket = false
-        var quote: Character?
-        var selectorStart = text.startIndex
-        var argumentStart = text.startIndex
-        var index = text.startIndex
-        while index < text.endIndex {
-            let ch = text[index]
-            if let q = quote {
-                if ch == q { quote = nil }
-            } else if ch == "\"" || ch == "'" {
-                quote = ch
-            } else if inBracket {
-                if ch == "]" { inBracket = false }
-            } else if ch == "[" {
-                inBracket = true
-            } else if ch == "(" {
-                if depth == 0 { argumentStart = text.index(after: index) }
-                depth += 1
-            } else if ch == ")" {
-                depth -= 1
-                if depth == 0 {
-                    let argument = text[argumentStart..<index]
-                    let isHas = text[text.startIndex..<argumentStart].hasSuffix(":has(")
-                    if isHas, argument.contains("[style") { return true }
-                    if styleAttributeAboveSubject(in: argument, nested: true) { return true }
-                }
-            } else if depth == 0 {
-                if ch == "," {
-                    selectorStart = text.index(after: index)
-                } else if " >+~".contains(ch) {
-                    // A combinator: what came before it in this selector is above the subject.
-                    let scope = nested ? text[selectorStart...] : text[selectorStart..<index]
-                    if scope.contains("[style") { return true }
+    /// Whether a selector tests the `style` attribute anywhere (`[style]`, `div[style="..."]`,
+    /// `body:not([style]) .x`, `div:has([style])`). Even a subject-level `[style]` rule in a
+    /// generic stylesheet makes WebKit give up lazy inline styles across the whole document:
+    /// every `element.style.x = …` serializes back to an attribute string and runs attribute
+    /// invalidation, halving `CSS transforms` throughput and slowing inline-style reflows ~20% on
+    /// every site. Generic filters like these (~50 out of ~269k rules) are left out; site-bound
+    /// `example.com##div[style=...]` rules are unaffected.
+    static func readsStyleAttribute(_ selector: String) -> Bool {
+        let bytes = Array(selector.utf8)
+        let n = bytes.count
+        var i = 0
+        var quote: UInt8 = 0
+        var escaped = false
+        while i < n {
+            let b = bytes[i]
+            if escaped { escaped = false; i += 1; continue }
+            if b == UInt8(ascii: "\\") { escaped = true; i += 1; continue }
+            if quote != 0 {
+                if b == quote { quote = 0 }
+                i += 1
+                continue
+            }
+            if b == UInt8(ascii: "\"") || b == UInt8(ascii: "'") {
+                quote = b
+                i += 1
+                continue
+            }
+            if b == UInt8(ascii: "[") {
+                var p = i + 1
+                while p < n, bytes[p] == 32 || bytes[p] == 9 { p += 1 }
+                if p + 5 <= n,
+                   (bytes[p] | 0x20) == UInt8(ascii: "s"),
+                   (bytes[p + 1] | 0x20) == UInt8(ascii: "t"),
+                   (bytes[p + 2] | 0x20) == UInt8(ascii: "y"),
+                   (bytes[p + 3] | 0x20) == UInt8(ascii: "l"),
+                   (bytes[p + 4] | 0x20) == UInt8(ascii: "e") {
+                    var q = p + 5
+                    while q < n, bytes[q] == 32 || bytes[q] == 9 { q += 1 }
+                    if q < n {
+                        let next = bytes[q]
+                        if next == UInt8(ascii: "]") || next == UInt8(ascii: "=") || next == UInt8(ascii: "~")
+                            || next == UInt8(ascii: "|") || next == UInt8(ascii: "^") || next == UInt8(ascii: "$")
+                            || next == UInt8(ascii: "*") {
+                            return true
+                        }
+                    }
                 }
             }
-            index = text.index(after: index)
+            i += 1
         }
         return false
     }
 
-    /// The trigger of a hiding rule bound to sites. It fires on document loads only, which is
-    /// where WebKit adds a rule's selectors to the page. Without `resource-type`, every image,
-    /// script and fetch the page makes runs through each of these rules (~11,000 of them, all
-    /// `url-filter: .*`) just to find out the page has them already. That was 40 ms per
-    /// Speedometer NewsSite navigation, on a site none of the rules are for.
+    /// The trigger of a hiding rule bound to sites. It fires on HTTP(S) document loads only,
+    /// which is where WebKit adds a rule's selectors to the page — never on subresources or
+    /// `about:srcdoc` / `about:blank` / `blob:` frames.
     private static func domainTrigger(_ variant: DomainVariant, generic: Bool) -> [String: Any] {
-        var trigger: [String: Any] = ["url-filter": ".*", "resource-type": ["document"]]
+        var trigger: [String: Any] = ["url-filter": "^https?://", "resource-type": ["document"]]
         if !variant.excluded.isEmpty, variant.included != "*" {
             // A host-bound url-filter leaves the one domain-condition slot available for exclusions.
-            trigger["url-filter"] = urlRegexes("||\(variant.included)^")?.first ?? ".*"
+            trigger["url-filter"] = urlRegexes("||\(variant.included)^")?.first ?? "^https?://"
         } else if !generic || variant.included != "*" {
             trigger["if-domain"] = ["*" + variant.included]
         }
@@ -799,7 +792,7 @@ struct FilterListParser {
         var keyedGeneric: [String: [GenericHiding.Entry]] = [:]
         var seen = Set<String>()
         for selector in genericSelectors where valid.contains(selector) && seen.insert(selector).inserted {
-            if Self.readsStyleAttributeAboveSubject(selector) { skip(Self.styleAboveSubjectReason); continue }
+            if Self.readsStyleAttribute(selector) { skip(Self.styleAttributeReason); continue }
             let exceptions = genericSelectorExceptions[selector] ?? []
             let exclusions = genericExclusions[selector] ?? []
             if exceptions.isEmpty && exclusions.isEmpty {
@@ -848,14 +841,14 @@ struct FilterListParser {
         var genericList: [Rule] = []
         for batch in stride(from: 0, to: plainGeneric.count, by: Self.selectorsPerRule) {
             let selectors = plainGeneric[batch..<min(batch + Self.selectorsPerRule, plainGeneric.count)]
-            genericList.append(["trigger": ["url-filter": ".*"], "action": ["type": "css-display-none", "selector": selectors.joined(separator: ", ")]])
+            genericList.append(["trigger": ["url-filter": "^https?://"], "action": ["type": "css-display-none", "selector": selectors.joined(separator: ", ")]])
         }
         if !genericList.isEmpty, !hideOff.isEmpty {
-            genericList.append(["trigger": ["url-filter": ".*", "if-domain": hideOff.sorted().map { "*" + $0 }],
+            genericList.append(["trigger": ["url-filter": "^https?://", "if-domain": hideOff.sorted().map { "*" + $0 }],
                                 "action": ["type": "ignore-previous-rules"]])
         }
         if !genericList.isEmpty, !hideOffTopURLs.isEmpty {
-            genericList.append(["trigger": ["url-filter": ".*", "if-top-url": hideOffTopURLs],
+            genericList.append(["trigger": ["url-filter": "^https?://", "if-top-url": hideOffTopURLs],
                                 "action": ["type": "ignore-previous-rules"]])
         }
         for entry in complexGeneric.values {
