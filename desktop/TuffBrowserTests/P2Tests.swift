@@ -486,6 +486,7 @@ final class P2Tests: XCTestCase {
         defer { ExtensionManager.shared.records = saved }
         XCTAssertFalse(ExtensionManager.shared.hasIncognitoExtensions)
         XCTAssertNil(incognito.ext)
+        XCTAssertNil(WebEngine.makeConfiguration(dataStore: .nonPersistent()).webExtensionController)
 
         // Explicitly approved extension enables private window event delivery.
         ExtensionManager.shared.records.append(
@@ -495,5 +496,6 @@ final class P2Tests: XCTestCase {
         XCTAssertTrue(ExtensionManager.shared.isAllowedInIncognito("ext-yes"))
         XCTAssertFalse(ExtensionManager.shared.isAllowedInIncognito("ext-no"))
         XCTAssertNotNil(incognito.ext)
+        XCTAssertTrue(WebEngine.makeConfiguration(dataStore: .nonPersistent()).webExtensionController === ExtensionManager.shared.controller)
     }
 }

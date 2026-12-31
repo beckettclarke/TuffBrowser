@@ -5,8 +5,20 @@ import WebKit
 /// The web view used for every tab.
 final class TuffWebView: WKWebView {
     weak var tab: Tab?
+    /// Retained from `init` so hot paths (`decidePolicyFor`, `applyLiveSettings`) don't access
+    /// `webView.configuration`, which invokes `-[WKWebViewConfiguration copyWithZone:]`.
+    let contentController: WKUserContentController
+    let websiteDataStore: WKWebsiteDataStore
     /// System uptime of the last real mouse or keyboard event on this web view (clickjacking guard).
     var lastUserInteractionAt: TimeInterval = 0
+
+    override init(frame: CGRect, configuration: WKWebViewConfiguration) {
+        self.contentController = configuration.userContentController
+        self.websiteDataStore = configuration.websiteDataStore
+        super.init(frame: frame, configuration: configuration)
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
     /// "Save Image As…" / "Save Linked File As…" was just picked from the page's context menu:
     /// the download WebKit creates next asks where to save.
     var contextSaveAsRequested: Date?
@@ -649,7 +661,14 @@ enum WebEngine {
         let extensionSettings = ExtensionSettings.shared
         if extensionSettings.hasFontChoices { extensionSettings.applyFonts(to: config.preferences) }
         if extensionSettings.hasProxy { extensionSettings.applyProxy(to: [dataStore]) }
-        config.webExtensionController = ExtensionManager.shared.controller
+        // Only attach the extension controller to Incognito web views when at least one enabled
+        // extension is explicitly approved for Incognito: otherwise WebKit sends every Incognito
+        // subresource load through `WKWebExtensionController` on the main thread, scanning every
+        // open tab in the main window (and deep-copying its `WKWebViewConfiguration`) looking for
+        // a tab that isn't visible to extensions.
+        if dataStore.isPersistent || ExtensionManager.shared.hasIncognitoExtensions {
+            config.webExtensionController = ExtensionManager.shared.controller
+        }
         // Extension URLs read back as themselves, as in Chrome. WebKit otherwise turns an
         // extension URL put into a page (an <img src>, a link) into "webkit-masked-url://hidden/"
         // when read, even for the extension's own content script, and extensions that copy it
@@ -749,7 +768,8 @@ enum WebEngine {
         // tabs (and take the window over) without a click. With it on, `window.open` still
         // works from a click or key handler, and target=_blank links are unaffected.
         preferences.javaScriptCanOpenWindowsAutomatically = !settings.privacy.blockPopups
-        SiteSettings.applyCookiePolicy(to: [view.configuration.websiteDataStore])
+        let dataStore = (view as? TuffWebView)?.websiteDataStore ?? view.configuration.websiteDataStore
+        SiteSettings.applyCookiePolicy(to: [dataStore])
         preferences.minimumFontSize = settings.advanced.minimumFontSize
         PictureInPicture.enable(preferences)
         preferences.isFraudulentWebsiteWarningEnabled = settings.privacy.fraudWarnings

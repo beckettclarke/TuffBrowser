@@ -564,6 +564,11 @@ struct ExtensionButton: Identifiable, Equatable {
 
 @MainActor
 extension ExtensionManager {
+    /// Whether any enabled extension is explicitly approved for Incognito tabs.
+    var hasIncognitoExtensions: Bool {
+        records.contains { $0.enabled && $0.allowIncognito == true }
+    }
+
     func buttons(for tab: WebTab?) -> [ExtensionButton] {
         _ = revision
         return records.compactMap { record in

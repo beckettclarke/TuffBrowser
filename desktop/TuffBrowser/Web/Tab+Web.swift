@@ -177,12 +177,14 @@ extension Tab: WKNavigationDelegate {
                 decisionHandler(policy, preferences)
                 return
             }
-            ContentBlocker.shared.prepare(webView.configuration.userContentController, for: url)
+            let controller = (webView as? TuffWebView)?.contentController ?? webView.configuration.userContentController
+            ContentBlocker.shared.prepare(controller, for: url)
         } else if navigationAction.targetFrame != nil, pendingURL == nil {
             // A frame of the page: the blocker's scripts for the frame's own site, if it has any.
             // Not while the tab is on its way elsewhere: the page being left would hand its
             // frames' scripts on to the next one.
-            ContentBlocker.shared.prepareFrame(webView.configuration.userContentController, for: url, in: webView.url)
+            let controller = (webView as? TuffWebView)?.contentController ?? webView.configuration.userContentController
+            ContentBlocker.shared.prepareFrame(controller, for: url, in: webView.url)
         }
 
         // Response filters need to know whether the document can be fetched again (a GET).
