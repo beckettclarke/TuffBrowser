@@ -66,6 +66,7 @@ final class BrowserWindowController: NSObject, @unchecked Sendable {
     private var lastDeltaX: CGFloat = 0
     private var swallowMomentum = false
     private var layingOutTrafficLights = false
+    private var trafficLightsVisible = true
 
     init(state: BrowserState) {
         self.state = state
@@ -260,12 +261,22 @@ final class BrowserWindowController: NSObject, @unchecked Sendable {
         let webApp = WebAppMode.isActive
         let horizontal = state.tabLayout == .horizontal && !webApp
         let visible = webApp || horizontal || state.sidebarVisible || state.sidebarPeeking
+        trafficLightsVisible = visible
+        // Faded out isn't enough: AppKit still gives clicks to a view at alpha 0, so the page under
+        // the buttons couldn't be clicked there and the window closed or zoomed instead.
+        if visible { buttons.forEach { $0.isHidden = false } }
         let alpha: CGFloat = visible ? 1 : 0
         if container.alphaValue != alpha {
             NSAnimationContext.runAnimationGroup { context in
                 context.duration = 0.15
                 container.animator().alphaValue = alpha
+            } completionHandler: { [weak self] in
+                // The sidebar may have come back during the fade.
+                guard let self, !self.trafficLightsVisible else { return }
+                buttons.forEach { $0.isHidden = true }
             }
+        } else if !visible {
+            buttons.forEach { $0.isHidden = true }
         }
         guard !window.styleMask.contains(.fullScreen) else { return }
 
