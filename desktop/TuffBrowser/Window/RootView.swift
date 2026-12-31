@@ -471,6 +471,8 @@ struct WindowBackground: View {
         ZStack {
             if theme.style == .vibrancy {
                 VisualEffect(material: .underWindowBackground, blending: .behindWindow)
+            } else if theme.style == .glass, GlassBackdrop.isAvailable {
+                GlassBackdrop(blurRadius: theme.blurRadius)
             }
             tint.opacity(theme.style.isOpaqueFill ? 1 : theme.tintOpacity)
             if let header = ExtensionTheme.shared.headerImage {

@@ -537,32 +537,33 @@ extension BrowserWindowController: NSWindowDelegate {
 
 /// Decides whether a themed window is see-through, and applies the theme's background blur.
 ///
-/// A transparent window is expensive: the window server has to blend the whole window over
-/// what is behind it on every frame any part of it redraws, which more than doubles the GPU
-/// time of a scrolling or animating page (measured on an M1: 25% of the GPU for an opaque
-/// window, 59% for a clear one, same page). Only the Glass style needs that, because its blur
-/// is the window server's own, applied behind a clear window. Vibrancy brings its backdrop
-/// with it (`NSVisualEffectView` works in an opaque window and looks the same there), and
-/// Solid shows nothing through — so those two get an opaque window.
+/// A transparent window (`isOpaque = false`) is expensive: the window server has to blend the
+/// whole window over what is behind it on every frame any part of it redraws, which more than
+/// doubles GPU time (25% -> 59% on M1) and cuts ~3.3 points off Speedometer 3.1 even on M5 Pro.
+/// Vibrancy (`NSVisualEffectView`) and Glass (`GlassBackdrop`, a `windowServerAware`
+/// `CABackdropLayer`) both composite behind-window blur inside an *opaque* window, so windows
+/// stay opaque unless `GlassBackdrop` is unavailable and Glass falls back to `WindowBlur`.
 final class WindowSurface {
     private var pending: DispatchWorkItem?
     private var applied = false
 
     func apply(_ theme: Theme, tint: NSColor, to window: NSWindow) {
-        let clear = theme.style == .glass
-        WindowBlur.setRadius(clear ? theme.blurRadius : 0, for: window)
-        // Only ever seen while the content is still coming up, or lagging behind a resize.
-        let background: NSColor = clear ? .clear : tint
+        let isGlass = theme.style == .glass
+        let legacyClear = isGlass && !GlassBackdrop.isAvailable
+        WindowBlur.setRadius(legacyClear ? theme.blurRadius : 0, for: window)
+        // Glass via `CABackdropLayer` still needs a clear window background so `NSThemeFrame`
+        // doesn't paint a solid fill below the backdrop layer, while `window.isOpaque` stays true.
+        let background: NSColor = isGlass ? .clear : tint
         if window.backgroundColor != background { window.backgroundColor = background }
 
         pending?.cancel()
         pending = nil
-        guard window.isOpaque == clear else { applied = true; return }
-        if clear || !applied {
-            window.isOpaque = !clear
+        guard window.isOpaque == legacyClear else { applied = true; return }
+        if legacyClear || !applied {
+            window.isOpaque = !legacyClear
         } else {
-            // Leaving Glass: the new background fades in, and until it has, parts of the window
-            // are still see-through. Stay clear until it is fully there.
+            // Leaving legacy clear Glass: the new background fades in, and until it has, parts
+            // of the window are still see-through. Stay clear until it is fully there.
             let item = DispatchWorkItem { [weak window] in window?.isOpaque = true }
             pending = item
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.8, execute: item)

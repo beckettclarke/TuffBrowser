@@ -521,7 +521,7 @@ struct AppearancePage: View {
                     if settings.theme.style == .glass {
                         SliderRow(
                             title: "Blur",
-                            detail: WindowBlur.isAvailable ? nil : "Not available on this version of macOS. Try Vibrancy.",
+                            detail: (GlassBackdrop.isAvailable || WindowBlur.isAvailable) ? nil : "Not available on this version of macOS. Try Vibrancy.",
                             value: $settings.theme.blurRadius, range: 0...80, format: { "\(Int($0)) pt" }
                         )
                     }

@@ -241,6 +241,94 @@ struct VisualEffect: NSViewRepresentable {
     }
 }
 
+/// Behind-window adjustable Gaussian blur using `CABackdropLayer`, so Glass windows stay opaque
+/// (`window.isOpaque = true`) instead of forcing WindowServer's slow non-opaque window compositor.
+struct GlassBackdrop: NSViewRepresentable {
+    var blurRadius: Double
+
+    private static let backdropClass = NSClassFromString("CABackdropLayer") as? CALayer.Type
+    private static let filterClass = NSClassFromString("CAFilter") as? NSObject.Type
+    private static let filterSelector = NSSelectorFromString("filterWithType:")
+
+    static var isAvailable: Bool {
+        backdropClass != nil && (filterClass?.responds(to: filterSelector) ?? false)
+    }
+
+    func makeNSView(context: Context) -> BackdropView { BackdropView() }
+
+    func updateNSView(_ view: BackdropView, context: Context) {
+        view.update(blurRadius: blurRadius)
+    }
+
+    final class BackdropView: NSView {
+        private let backdrop: CALayer?
+        private var appliedRadius: Double = -1
+
+        override init(frame frameRect: NSRect) {
+            backdrop = GlassBackdrop.backdropClass?.init()
+            super.init(frame: frameRect)
+            wantsLayer = true
+            layer?.masksToBounds = true
+            if let backdrop {
+                backdrop.frame = bounds
+                backdrop.masksToBounds = true
+                backdrop.autoresizingMask = [.layerWidthSizable, .layerHeightSizable]
+                backdrop.setValue(true, forKey: "windowServerAware")
+                layer?.addSublayer(backdrop)
+            }
+        }
+
+        required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+        override func layout() {
+            super.layout()
+            syncFrame()
+        }
+
+        override func setFrameSize(_ newSize: NSSize) {
+            super.setFrameSize(newSize)
+            syncFrame()
+        }
+
+        private func syncFrame() {
+            guard let backdrop else { return }
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            backdrop.frame = bounds
+            CATransaction.commit()
+        }
+
+        func update(blurRadius: Double) {
+            let clamped = max(0, min(100, blurRadius))
+            guard clamped != appliedRadius, let backdrop else { return }
+            appliedRadius = clamped
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            defer { CATransaction.commit() }
+            if clamped <= 0 {
+                backdrop.setValue(1.0, forKey: "scale")
+                backdrop.filters = []
+                return
+            }
+            // Match `CGSSetWindowBackgroundBlurRadius`'s perceptual blur spread across 0…80 pt,
+            // and downsample the backdrop like `NSVisualEffectView` (`scale = 0.125` at r=30).
+            let inputRadius = clamped * 0.45
+            let scale: Double = inputRadius >= 12 ? 0.125 : (inputRadius >= 4 ? 0.25 : 0.5)
+            backdrop.setValue(scale, forKey: "scale")
+            if let filterClass = GlassBackdrop.filterClass,
+               let filter = filterClass.perform(GlassBackdrop.filterSelector, with: "gaussianBlur")?.takeUnretainedValue() as? NSObject {
+                filter.setValue(inputRadius, forKey: "inputRadius")
+                filter.setValue(true, forKey: "inputNormalizeEdges")
+                backdrop.filters = [filter]
+            } else {
+                backdrop.filters = []
+            }
+        }
+    }
+}
+
 /// The drop shadow of a rounded rectangle, drawn from its outline.
 ///
 /// SwiftUI's `.shadow` is derived from whatever the view contains. Around a card that holds a
