@@ -580,16 +580,19 @@ enum WebEngine {
     /// parks such processes suspended, and attaching a page to a suspended process blocks the
     /// main thread while it issues sandbox extensions to it: 0.3–0.6 s in about half the
     /// tries measured, and occasionally 5 s. A fresh process costs about 40 ms.
-    private static let cacheModel: Void = {
-        typealias SetCacheModel = @convention(c) (UnsafeRawPointer?, UInt32) -> Void
-        guard let symbol = dlsym(dlopen(nil, RTLD_NOW), "WKContextSetCacheModel") else { return }
-        let documentBrowser: UInt32 = 1
-        unsafeBitCast(symbol, to: SetCacheModel.self)(nil, documentBrowser)
-    }()
-
     /// Shared `WKProcessPool` across standard web views so each `WKWebViewConfiguration()` does not
     /// allocate its own C++ `WebProcessPool` and timer set (prewarming and process cache stay off).
     private static let sharedProcessPool: AnyObject? = WKWebViewConfiguration().value(forKey: "processPool") as AnyObject?
+
+    private static let cacheModel: Void = {
+        typealias SetCacheModel = @convention(c) (UnsafeRawPointer?, UInt32) -> Void
+        guard let symbol = dlsym(dlopen(nil, RTLD_NOW), "WKContextSetCacheModel"),
+              let pool = sharedProcessPool as? NSObject else { return }
+        let apiObject = NSSelectorFromString("_apiObject")
+        guard pool.responds(to: apiObject), let context = pool.perform(apiObject)?.toOpaque() else { return }
+        let documentBrowser: UInt32 = 1
+        unsafeBitCast(symbol, to: SetCacheModel.self)(context, documentBrowser)
+    }()
     private static let closeWebViewSelector = NSSelectorFromString("_close")
     private static let clearBackForwardCacheSelector = NSSelectorFromString("_clearBackForwardCache")
 
