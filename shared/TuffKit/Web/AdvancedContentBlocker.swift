@@ -193,8 +193,10 @@ final class AdvancedContentBlocker {
     }
 
     /// Before a frame inside a tab's page navigates: adds the scripts that have something for
-    /// the frame's own site.
+    /// the frame's own site. Hostless frames (`about:srcdoc`, `about:blank`, `data:`, …) inherit
+    /// their parent page's origin, which `prepare(_:for:)` has already handled.
     func prepareFrame(_ controller: WKUserContentController, for url: URL, in page: URL?) {
+        guard Self.webHost(of: url) != nil else { return }
         let sites = preparedSites.object(forKey: controller) ?? PreparedSites()
         if sites.entries.count < 32 { sites.entries.append((url, page?.host)) }
         preparedSites.setObject(sites, forKey: controller)
@@ -218,9 +220,24 @@ final class AdvancedContentBlocker {
         Set(["generic", "main", "isolated", "cosmetic"].filter { scripts[$0] != nil })
     }
 
+    /// The web hostname of `url`, including the inner origin of a `blob:` URL; nil for hostless
+    /// or non-web schemes (`about:srcdoc`, `about:blank`, `data:`, `file:`, `tuff:`, …).
+    static func webHost(of url: URL) -> String? {
+        guard let scheme = url.scheme?.lowercased() else { return nil }
+        if scheme == "http" || scheme == "https" {
+            guard let host = url.host?.lowercased(), !host.isEmpty else { return nil }
+            return host
+        }
+        if scheme == "blob", let inner = URL(string: String(url.absoluteString.dropFirst(5))) {
+            return webHost(of: inner)
+        }
+        return nil
+    }
+
     /// The scripts with something for a frame at `url` in a page at `top` (nil: the page itself).
     private func wanted(for url: URL, top: String?) -> Set<String> {
-        guard Self.canRemove, let needs, let host = url.host?.lowercased(), !host.isEmpty else { return everything }
+        guard Self.canRemove, let needs else { return everything }
+        guard let host = Self.webHost(of: url) ?? top?.lowercased(), !host.isEmpty else { return [] }
         let top = top?.lowercased()
         // As `location.pathname` has it.
         let path = url.path(percentEncoded: true)

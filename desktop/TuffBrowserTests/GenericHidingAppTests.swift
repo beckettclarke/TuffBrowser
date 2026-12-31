@@ -361,6 +361,14 @@ final class ScriptletGatingTests: XCTestCase {
         XCTAssertEqual(names(), ["generic", "main", "isolated", "cosmetic"])
         blocker.prepare(controller, for: URL(string: "https://www.other.example/")!)
         XCTAssertEqual(names(), ["generic", "everywhere"])
+        // Hostless frames (`about:srcdoc`, `about:blank`, `data:`) inherit the parent page's
+        // scripts instead of pulling in all heavy bundles.
+        for url in ["about:srcdoc", "about:blank", "data:text/html,hi", "blob:https://www.other.example/abc"] {
+            blocker.prepareFrame(controller, for: URL(string: url)!, in: URL(string: "https://www.other.example/"))
+            XCTAssertEqual(names(), ["generic", "everywhere"], url)
+        }
+        blocker.prepare(controller, for: URL(string: "about:blank")!)
+        XCTAssertEqual(names(), [])
         blocker.prepare(controller, for: URL(string: "https://www.main.example/")!)
         XCTAssertEqual(names(), ["generic", "main"])
         blocker.prepare(controller, for: URL(string: "https://cosmetic.co.uk/")!)
