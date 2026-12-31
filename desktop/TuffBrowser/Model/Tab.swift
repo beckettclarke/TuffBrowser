@@ -739,9 +739,9 @@ final class Tab: NSObject, Identifiable {
         }
     }
 
-    private static let unsavedInputTrackingScript = WKUserScript(
-        source: contentEditableTrackingSource, injectionTime: .atDocumentStart,
-        forMainFrameOnly: false, in: WebEngine.scriptWorld
+    private static let unsavedInputTrackingScript = ExtensionContentScripts.makeScript(
+        source: contentEditableTrackingSource, time: .atDocumentStart, mainFrameOnly: false,
+        include: WebEngine.webAndFileURLPatterns, exclude: [], world: WebEngine.scriptWorld
     )
 
     static func installUnsavedInputTracking(into controller: WKUserContentController) {

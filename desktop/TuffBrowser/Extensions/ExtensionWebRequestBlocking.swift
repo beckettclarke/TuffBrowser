@@ -1154,8 +1154,14 @@ final class ExtensionWebRequestBlocking: NSObject {
         guard needed != pageHookInstalled else { return }
         pageHookInstalled = needed
         if needed {
-            let pageScript = WKUserScript(source: Self.pageHookScript, injectionTime: .atDocumentStart, forMainFrameOnly: false, in: .page)
-            let relayScript = WKUserScript(source: Self.isolatedRelayScript, injectionTime: .atDocumentStart, forMainFrameOnly: false, in: WebEngine.scriptWorld)
+            let pageScript = ExtensionContentScripts.makeScript(
+                source: Self.pageHookScript, time: .atDocumentStart, mainFrameOnly: false,
+                include: WebEngine.webURLPatterns, exclude: [], world: .page
+            )
+            let relayScript = ExtensionContentScripts.makeScript(
+                source: Self.isolatedRelayScript, time: .atDocumentStart, mainFrameOnly: false,
+                include: WebEngine.webURLPatterns, exclude: [], world: WebEngine.scriptWorld
+            )
             installedScript = pageScript
             installedRelayScript = relayScript
             for controller in controllers.allObjects {

@@ -16,7 +16,10 @@ enum PictureInPicture {
     static let handlerName = PictureInPictureScript.handlerName
     static let world = WebEngine.scriptWorld
     private static let handler = PictureInPictureMessageHandler()
-    private static let installedScript = WKUserScript(source: PictureInPictureScript.source, injectionTime: .atDocumentStart, forMainFrameOnly: false, in: world)
+    private static let installedScript = ExtensionContentScripts.makeScript(
+        source: PictureInPictureScript.source, time: .atDocumentStart, mainFrameOnly: false,
+        include: WebEngine.webAndFileURLPatterns, exclude: [], world: world
+    )
 
     typealias Outcome = PictureInPictureScript.Outcome
     typealias Mode = PictureInPictureScript.Mode

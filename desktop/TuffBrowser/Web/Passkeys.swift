@@ -20,7 +20,10 @@ enum Passkeys {
         return (value as? Bool) == true
     }()
 
-    private static let installedScript = WKUserScript(source: script, injectionTime: .atDocumentStart, forMainFrameOnly: false, in: .page)
+    private static let installedScript = ExtensionContentScripts.makeScript(
+        source: script, time: .atDocumentStart, mainFrameOnly: false,
+        include: WebEngine.secureWebURLPatterns, exclude: [], world: .page
+    )
 
     static func install(into controller: WKUserContentController) {
         guard !available else { return }

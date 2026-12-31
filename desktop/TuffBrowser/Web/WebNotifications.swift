@@ -33,11 +33,13 @@ final class WebNotifications: NSObject {
     nonisolated private static let idPrefix = "tuff.web."
     nonisolated private static let category = "tuff.web"
     private static let messageHandler = MessageHandler()
-    private static let normalScript = WKUserScript(
-        source: makeScript(incognito: false), injectionTime: .atDocumentStart, forMainFrameOnly: false, in: .page
+    private static let normalScript = ExtensionContentScripts.makeScript(
+        source: makeScript(incognito: false), time: .atDocumentStart, mainFrameOnly: false,
+        include: WebEngine.webURLPatterns, exclude: [], world: .page
     )
-    private static let incognitoScript = WKUserScript(
-        source: makeScript(incognito: true), injectionTime: .atDocumentStart, forMainFrameOnly: false, in: .page
+    private static let incognitoScript = ExtensionContentScripts.makeScript(
+        source: makeScript(incognito: true), time: .atDocumentStart, mainFrameOnly: false,
+        include: WebEngine.webURLPatterns, exclude: [], world: .page
     )
 
     private let center = UNUserNotificationCenter.current()

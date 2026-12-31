@@ -26,7 +26,7 @@ enum GlobalPrivacyControl {
 
     private static let rulesJSON = #"[{"trigger":{"url-filter":".*"},"action":{"type":"modify-headers","priority":1,"request-headers":[{"operation":"set","header":"Sec-GPC","value":"1"}]}}]"#
 
-    private static let script = WKUserScript(source: #"""
+    private static let script = ExtensionContentScripts.makeScript(source: #"""
     (function () {
       try {
         var get = { globalPrivacyControl() { return true; } };
@@ -35,7 +35,7 @@ enum GlobalPrivacyControl {
         Object.defineProperty(Navigator.prototype, 'globalPrivacyControl', { get: getter, enumerable: true, configurable: true });
       } catch (e) {}
     })();
-    """#, injectionTime: .atDocumentStart, forMainFrameOnly: false, in: .page)
+    """#, time: .atDocumentStart, mainFrameOnly: false, include: WebEngine.webURLPatterns, exclude: [], world: .page)
 
     private static var ruleList: WKContentRuleList?
     private static var loading = false

@@ -106,7 +106,11 @@ final class PageDevices {
 
     // MARK: The page's messages
 
-    private static let userScript = WKUserScript(
+    private static let userScript = ExtensionContentScripts.makeScript(
+        source: PageDevicesScript.source, time: .atDocumentStart, mainFrameOnly: false,
+        include: WebEngine.secureWebURLPatterns, exclude: [], world: .page
+    )
+    private static let extensionUserScript = WKUserScript(
         source: PageDevicesScript.source, injectionTime: .atDocumentStart, forMainFrameOnly: false, in: .page
     )
     private static let handler = Handler()
@@ -114,11 +118,11 @@ final class PageDevices {
     /// Controllers already given the script (an extension's pages share one).
     private static let installed = NSHashTable<WKUserContentController>.weakObjects()
 
-    nonisolated static func install(into controller: WKUserContentController) {
+    nonisolated static func install(into controller: WKUserContentController, forExtension: Bool = false) {
         MainActor.assumeIsolated {
             guard !installed.contains(controller) else { return }
             installed.add(controller)
-            controller.addUserScript(userScript)
+            controller.addUserScript(forExtension ? extensionUserScript : userScript)
             controller.addScriptMessageHandler(handler, contentWorld: .page, name: handlerName)
         }
     }

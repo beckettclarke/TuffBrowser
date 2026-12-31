@@ -63,7 +63,10 @@ final class ExtensionWebAuthn: NSObject {
             throw Failure("Another extension is already attached to webAuthenticationProxy.")
         }
         attachedExtensionID = extensionID
-        let script = WKUserScript(source: Self.proxyScript, injectionTime: .atDocumentStart, forMainFrameOnly: false, in: .page)
+        let script = ExtensionContentScripts.makeScript(
+            source: Self.proxyScript, time: .atDocumentStart, mainFrameOnly: false,
+            include: WebEngine.secureWebURLPatterns, exclude: [], world: .page
+        )
         installedScript = script
         for controller in controllers.allObjects {
             install(into: controller)

@@ -65,7 +65,7 @@ enum AutofillForms {
         return false;
       }
       // The autocomplete attribute read as the spec writes it: [section-x] [shipping|billing]
-      // [home|work|mobile…] field [webauthn].
+      // [home|work|mobile...] field [webauthn].
       function tokens(el) {
         var raw = (el.getAttribute('autocomplete') || '').toLowerCase().trim();
         if (!raw || raw === 'on' || raw === 'off') return null;
@@ -156,7 +156,7 @@ enum AutofillForms {
       }
 
       // Payment card fields. A wrong guess would put a card number in the wrong box, so a
-      // field counts only when autocomplete says cc-…, or its name / id / label clearly says so
+      // field counts only when autocomplete says cc-..., or its name / id / label clearly says so
       // and its form (or frame) has a card number field too. The security code never counts.
       var cardFields = { 'cc-name': 1, 'cc-given-name': 1, 'cc-family-name': 1, 'cc-number': 1, 'cc-exp': 1, 'cc-exp-month': 1, 'cc-exp-year': 1 };
       var cardTypes = ['text', 'tel', 'number', ''];
@@ -270,7 +270,7 @@ enum AutofillForms {
         el.dispatchEvent(new Event('change', { bubbles: true }));
       }
       function norm(s) {
-        return String(s || '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().replace(/[^a-z0-9]/g, '');
+        return String(s || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9]/g, '');
       }
       // A select takes the first candidate that one of its options has as value or text.
       function pickOption(sel, list) {

@@ -41,7 +41,10 @@ final class ContactAutofill {
     static let world = WebEngine.scriptWorld
     static let handlerName = AutofillForms.handlerName
     private static let handler = MessageHandler()
-    private static let installedScript = WKUserScript(source: AutofillForms.script, injectionTime: .atDocumentEnd, forMainFrameOnly: false, in: world)
+    private static let installedScript = ExtensionContentScripts.makeScript(
+        source: AutofillForms.script, time: .atDocumentEnd, mainFrameOnly: false,
+        include: WebEngine.webURLPatterns, exclude: [], world: world
+    )
 
     /// Test hook: stands in for the Me card when running unit tests without Contacts access.
     var testMeCards: [SavedAddress]?

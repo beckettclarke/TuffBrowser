@@ -625,6 +625,17 @@ enum WebEngine {
     /// one rather than having a world each; every script keeps to its own `__tuff…` global.
     static let scriptWorld = WKContentWorld.world(name: "Tuff")
 
+    /// URL match patterns for subframe user scripts that only apply to HTTP(S) web frames.
+    /// Unscoped subframe scripts make WebKit parse and run them (and instantiate their content
+    /// world) inside every `about:srcdoc`, `about:blank`, `data:`, and `blob:` iframe.
+    static let webURLPatterns = ["http://*/*", "https://*/*"]
+    /// HTTP(S) web frames plus local `file://` documents.
+    static let webAndFileURLPatterns = ["http://*/*", "https://*/*", "file:///*"]
+    /// Secure web origins (HTTPS and loopback HTTP) for APIs gated on `isSecureContext`.
+    static let secureWebURLPatterns = [
+        "https://*/*", "http://localhost/*", "http://*.localhost/*", "http://127.0.0.1/*", "http://[::1]/*",
+    ]
+
     static func makeConfiguration(dataStore: WKWebsiteDataStore = DataStores.website) -> WKWebViewConfiguration {
         let settings = AppSettings.shared
         _ = cacheModel

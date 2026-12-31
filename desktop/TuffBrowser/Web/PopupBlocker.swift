@@ -17,7 +17,10 @@ import WebKit
 enum PopupBlocker {
     static let handlerName = "tuffPopupBlocked"
     private static let handler = MessageHandler()
-    private static let installedScript = WKUserScript(source: script, injectionTime: .atDocumentStart, forMainFrameOnly: false, in: .page)
+    private static let installedScript = ExtensionContentScripts.makeScript(
+        source: script, time: .atDocumentStart, mainFrameOnly: false,
+        include: WebEngine.webURLPatterns, exclude: [], world: .page
+    )
 
     static func install(into controller: WKUserContentController) {
         controller.addUserScript(installedScript)

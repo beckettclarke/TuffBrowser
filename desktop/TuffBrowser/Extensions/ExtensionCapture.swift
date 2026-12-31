@@ -90,11 +90,13 @@ final class ExtensionCapture: NSObject, WKScriptMessageHandlerWithReply {
 
     private func ensureConsumerScriptInstalled(on tab: Tab?) {
         if consumerScript == nil {
-            let script = WKUserScript(
+            let script = ExtensionContentScripts.makeScript(
                 source: Self.consumerPageScript,
-                injectionTime: .atDocumentStart,
-                forMainFrameOnly: false,
-                in: .page
+                time: .atDocumentStart,
+                mainFrameOnly: false,
+                include: WebEngine.secureWebURLPatterns,
+                exclude: [],
+                world: .page
             )
             consumerScript = script
             for controller in controllers.allObjects {

@@ -1215,7 +1215,7 @@ final class BrowserRegressionTests: XCTestCase {
         Tab.installUnsavedInputTracking(into: configuration.userContentController)
         let view = WKWebView(frame: .zero, configuration: configuration)
         view.navigationDelegate = waiter
-        view.loadHTMLString("<input value='default'><div id='editor' contenteditable='true'>Initial</div>", baseURL: nil)
+        view.loadHTMLString("<input value='default'><div id='editor' contenteditable='true'>Initial</div>", baseURL: URL(string: "https://editor.example/")!)
         await fulfillment(of: [loaded], timeout: 2)
 
         func run(_ source: String) async {
@@ -1348,15 +1348,32 @@ final class BrowserRegressionTests: XCTestCase {
         let loaded = expectation(description: "framed page loaded")
         let waiter = PageWaiter(loaded)
         let answers = Answers()
-        // The frame is a data: page: another origin (an opaque one, with no host).
-        answers.decisions = ["a.example": "granted", "": "denied"]
+        let listener = try! NWListener(using: .tcp, on: .any)
+        let queue = DispatchQueue(label: "tuff.test.notify.frame")
+        let ready = DispatchSemaphore(value: 0)
+        listener.stateUpdateHandler = { if case .ready = $0 { ready.signal() } }
+        let body = Data("<p>b</p>".utf8)
+        let reply = Data("HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: \(body.count)\r\nConnection: close\r\n\r\n".utf8) + body
+        listener.newConnectionHandler = { conn in
+            conn.start(queue: queue)
+            conn.receive(minimumIncompleteLength: 1, maximumLength: 4096) { _, _, _, _ in
+                conn.send(content: reply, completion: .contentProcessed { _ in conn.cancel() })
+            }
+        }
+        listener.start(queue: queue)
+        defer { listener.cancel() }
+        XCTAssertEqual(ready.wait(timeout: .now() + 3), .success)
+        let port = listener.port!.rawValue
+
+        // The frame is served from 127.0.0.1: a second HTTP origin.
+        answers.decisions = ["a.example": "granted", "127.0.0.1": "denied"]
         let configuration = WKWebViewConfiguration()
         configuration.websiteDataStore = .nonPersistent()
         WebNotifications.install(into: configuration.userContentController)
         let view = WKWebView(frame: NSRect(x: 0, y: 0, width: 400, height: 400), configuration: configuration)
         view.navigationDelegate = waiter
         view.uiDelegate = answers
-        view.loadHTMLString("<iframe src='data:text/html,<p>b</p>'></iframe>", baseURL: URL(string: "https://a.example/"))
+        view.loadHTMLString("<iframe src='http://127.0.0.1:\(port)/'></iframe>", baseURL: URL(string: "http://a.example/"))
         await fulfillment(of: [loaded], timeout: 5)
 
         func frames() async -> [WKFrameInfo] {
@@ -1379,13 +1396,13 @@ final class BrowserRegressionTests: XCTestCase {
         XCTAssertEqual(value, "denied")
         value = await run("return Notification.permission", in: main)
         XCTAssertEqual(value, "granted")
-        XCTAssertEqual(answers.asked.sorted(), ["", "a.example"], "each frame asks once, for itself")
+        XCTAssertEqual(answers.asked.sorted(), ["127.0.0.1", "a.example"], "each frame asks once, for itself")
 
         // The old hook that carried every site's decisions is gone, and the new one can't be replaced.
         value = await run("return typeof window.__tuffNotifyUpdate", in: main)
         XCTAssertEqual(value, "undefined")
         value = await run("try { window.__tuffNotifyRefresh = function () {}; } catch (e) {} return 'ok'", in: inner)
-        answers.decisions = ["a.example": "denied", "": "granted"]
+        answers.decisions = ["a.example": "denied", "127.0.0.1": "granted"]
         WebNotifications.refreshPermission(in: view)
         try? await Task.sleep(nanoseconds: 300_000_000)
         value = await run("return Notification.permission", in: main)

@@ -71,7 +71,10 @@ final class ExtensionMenus: NSObject {
     func startMonitoring() {
         guard !monitoring else { return }
         monitoring = true
-        let script = WKUserScript(source: Self.captureScript, injectionTime: .atDocumentStart, forMainFrameOnly: false, in: WebEngine.scriptWorld)
+        let script = ExtensionContentScripts.makeScript(
+            source: Self.captureScript, time: .atDocumentStart, mainFrameOnly: false,
+            include: WebEngine.webAndFileURLPatterns, exclude: [], world: WebEngine.scriptWorld
+        )
         installedScript = script
         for controller in controllers.allObjects {
             install(into: controller)

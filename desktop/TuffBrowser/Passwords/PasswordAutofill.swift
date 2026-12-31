@@ -10,7 +10,10 @@ enum PasswordAutofill {
     static let world = WebEngine.scriptWorld
     static let handlerName = PasswordForms.handlerName
     private static let handler = MessageHandler()
-    private static let installedScript = WKUserScript(source: PasswordForms.script, injectionTime: .atDocumentEnd, forMainFrameOnly: false, in: world)
+    private static let installedScript = ExtensionContentScripts.makeScript(
+        source: PasswordForms.script, time: .atDocumentEnd, mainFrameOnly: false,
+        include: WebEngine.webURLPatterns, exclude: [], world: world
+    )
     private static let controllers = NSHashTable<WKUserContentController>.weakObjects()
     private static let removeScriptSelector = NSSelectorFromString("_removeUserScript:")
 
