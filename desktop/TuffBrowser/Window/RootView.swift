@@ -26,9 +26,31 @@ struct RootView: View {
         let shown = docked || (state.sidebarPeeking && !horizontal && !webApp)
         let chromeHeight = webApp ? WebAppTitleBar.height : BrowserWindowController.tabStripHeight + BrowserWindowController.toolbarHeight
             + (state.bookmarksBarShowing ? BrowserWindowController.bookmarksBarHeight : 0)
+        let pageLeading = horizontal ? inset : (docked && !sidebarOnRight ? width : inset)
+        let pageTrailing = horizontal ? inset : (docked && sidebarOnRight ? width : inset)
+        let pageTop = (webApp || horizontal ? chromeHeight : 0) + (horizontal ? max(0, inset - 4) : inset)
+        // Cut the Glass CABackdropLayer out behind an opaque single web page so WindowServer
+        // never re-blurs behind live page frames (scrolls, CSS animations, video).
+        let selected = state.selectedTab
+        let _ = selected?.isAwake
+        let opaqueSinglePage = selected?.webView != nil
+            && !(selected?.showsNewTabPage ?? true)
+            && !(selected?.awaitingFirstPaint ?? true)
+            && state.visibleSplit == nil
+            && (state !== BrowserState.shared || !SidePanelManager.shared.isShowing)
+        let glassCutout: GlassCutout? = (theme.style == .glass && opaqueSinglePage)
+            ? GlassCutout(
+                top: pageTop,
+                leading: pageLeading,
+                bottom: inset,
+                trailing: pageTrailing,
+                cornerRadius: CGFloat(settings.theme.cardRadius),
+                fullWidthTopBottom: horizontal || webApp
+            )
+            : nil
 
         ZStack(alignment: .topLeading) {
-            WindowBackground(theme: theme)
+            WindowBackground(theme: theme, glassCutout: glassCutout)
 
             // One page area for both layouts, so switching keeps the same web view host. (Two
             // hosts, one fading out, would fight over the web view and could leave it in the
@@ -41,8 +63,8 @@ struct RootView: View {
                         .transition(.opacity)
                 }
                 PageArea(inset: inset)
-                    .padding(.leading, horizontal ? inset : (docked && !sidebarOnRight ? width : inset))
-                    .padding(.trailing, horizontal ? inset : (docked && sidebarOnRight ? width : inset))
+                    .padding(.leading, pageLeading)
+                    .padding(.trailing, pageTrailing)
                     .padding(.bottom, inset)
                     .padding(.top, horizontal ? max(0, inset - 4) : inset)
             }
@@ -459,10 +481,13 @@ struct WindowBackground: View {
     let tint: Color?
     /// The window's own theme (`BrowserState.theme`); nil for the app-wide one.
     var theme: Theme?
+    /// Opaque page area to leave unblurred behind a Glass window (`GlassBackdrop`).
+    var glassCutout: GlassCutout?
 
-    init(tint: Color? = nil, theme: Theme? = nil) {
+    init(tint: Color? = nil, theme: Theme? = nil, glassCutout: GlassCutout? = nil) {
         self.tint = tint
         self.theme = theme
+        self.glassCutout = glassCutout
     }
 
     var body: some View {
@@ -472,7 +497,7 @@ struct WindowBackground: View {
             if theme.style == .vibrancy {
                 VisualEffect(material: .underWindowBackground, blending: .behindWindow)
             } else if theme.style == .glass, GlassBackdrop.isAvailable {
-                GlassBackdrop(blurRadius: theme.blurRadius)
+                GlassBackdrop(blurRadius: theme.blurRadius, cutout: glassCutout)
             }
             tint.opacity(theme.style.isOpaqueFill ? 1 : theme.tintOpacity)
             if let header = ExtensionTheme.shared.headerImage {

@@ -241,10 +241,28 @@ struct VisualEffect: NSViewRepresentable {
     }
 }
 
+/// An opaque region inside a Glass window (typically the web page card) where `GlassBackdrop`
+/// leaves a hole instead of running a `CABackdropLayer` behind live web content.
+struct GlassCutout: Equatable {
+    var top: CGFloat
+    var leading: CGFloat
+    var bottom: CGFloat
+    var trailing: CGFloat
+    /// Corner radius of the opaque card (`RoundedRectangle(style: .continuous)`).
+    var cornerRadius: CGFloat
+    /// When true (horizontal tab strip / web app title bar), the top and bottom strips span the
+    /// full window width so the top chrome stays one unbroken backdrop layer; otherwise the
+    /// leading and trailing strips span the full height so the sidebar stays unbroken.
+    var fullWidthTopBottom: Bool
+}
+
 /// Behind-window adjustable Gaussian blur using `CABackdropLayer`, so Glass windows stay opaque
 /// (`window.isOpaque = true`) instead of forcing WindowServer's slow non-opaque window compositor.
+/// When `cutout` is set, only the window perimeter around the opaque page card has a backdrop
+/// layer, so live web animations never force WindowServer to re-blur behind the page.
 struct GlassBackdrop: NSViewRepresentable {
     var blurRadius: Double
+    var cutout: GlassCutout? = nil
 
     private static let backdropClass = NSClassFromString("CABackdropLayer") as? CALayer.Type
     private static let filterClass = NSClassFromString("CAFilter") as? NSObject.Type
@@ -257,56 +275,121 @@ struct GlassBackdrop: NSViewRepresentable {
     func makeNSView(context: Context) -> BackdropView { BackdropView() }
 
     func updateNSView(_ view: BackdropView, context: Context) {
-        view.update(blurRadius: blurRadius)
+        view.update(blurRadius: blurRadius, cutout: cutout)
     }
 
     final class BackdropView: NSView {
-        private let backdrop: CALayer?
+        private let fullBackdrop: CALayer?
+        private let stripBackdrops: [CALayer]
         private var appliedRadius: Double = -1
+        private var appliedCutout: GlassCutout?
 
         override init(frame frameRect: NSRect) {
-            backdrop = GlassBackdrop.backdropClass?.init()
+            fullBackdrop = Self.makeBackdropLayer()
+            stripBackdrops = (0..<4).compactMap { _ in Self.makeBackdropLayer() }
             super.init(frame: frameRect)
             wantsLayer = true
             layer?.masksToBounds = true
-            if let backdrop {
-                backdrop.frame = bounds
-                backdrop.masksToBounds = true
-                backdrop.autoresizingMask = [.layerWidthSizable, .layerHeightSizable]
-                backdrop.setValue(true, forKey: "windowServerAware")
-                layer?.addSublayer(backdrop)
-            }
+            syncLayout()
         }
 
         required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+        private static func makeBackdropLayer() -> CALayer? {
+            guard let layer = GlassBackdrop.backdropClass?.init() else { return nil }
+            layer.masksToBounds = true
+            layer.setValue(true, forKey: "windowServerAware")
+            return layer
+        }
 
         override func hitTest(_ point: NSPoint) -> NSView? { nil }
 
         override func layout() {
             super.layout()
-            syncFrame()
+            syncLayout()
         }
 
         override func setFrameSize(_ newSize: NSSize) {
             super.setFrameSize(newSize)
-            syncFrame()
+            syncLayout()
         }
 
-        private func syncFrame() {
-            guard let backdrop else { return }
-            CATransaction.begin()
-            CATransaction.setDisableActions(true)
-            backdrop.frame = bounds
-            CATransaction.commit()
+        private func allBackdrops() -> [CALayer] {
+            (fullBackdrop.map { [$0] } ?? []) + stripBackdrops
         }
 
-        func update(blurRadius: Double) {
-            let clamped = max(0, min(100, blurRadius))
-            guard clamped != appliedRadius, let backdrop else { return }
-            appliedRadius = clamped
+        private func syncLayout() {
+            guard let host = layer else { return }
             CATransaction.begin()
             CATransaction.setDisableActions(true)
             defer { CATransaction.commit() }
+
+            let w = bounds.width
+            let h = bounds.height
+            guard w > 0, h > 0 else { return }
+
+            if let cutout = appliedCutout, stripBackdrops.count == 4 {
+                // Continuous squircle corners start curving ~1.53× their radius from the corner;
+                // extend the perimeter strips by that margin under the opaque card so every corner
+                // pixel sits over live blurred Glass while the card's interior has no backdrop layer.
+                let margin: CGFloat = cutout.cornerRadius > 0 ? ceil(cutout.cornerRadius * 1.55) + 1 : 0
+                let ix0 = max(0, min(w, cutout.leading + margin))
+                let ix1 = max(0, min(w, w - cutout.trailing - margin))
+                let iy0 = max(0, min(h, cutout.bottom + margin))
+                let iy1 = max(0, min(h, h - cutout.top - margin))
+                if ix1 > ix0, iy1 > iy0 {
+                    fullBackdrop?.removeFromSuperlayer()
+                    let rects: [CGRect] = cutout.fullWidthTopBottom
+                        ? [
+                            CGRect(x: 0, y: iy1, width: w, height: h - iy1),          // top (full width)
+                            CGRect(x: 0, y: 0, width: w, height: iy0),                // bottom (full width)
+                            CGRect(x: 0, y: iy0, width: ix0, height: iy1 - iy0),      // left
+                            CGRect(x: ix1, y: iy0, width: w - ix1, height: iy1 - iy0),// right
+                        ]
+                        : [
+                            CGRect(x: 0, y: 0, width: ix0, height: h),                // left (full height)
+                            CGRect(x: ix1, y: 0, width: w - ix1, height: h),          // right (full height)
+                            CGRect(x: ix0, y: iy1, width: ix1 - ix0, height: h - iy1),// top
+                            CGRect(x: ix0, y: 0, width: ix1 - ix0, height: iy0),      // bottom
+                        ]
+                    for (strip, rect) in zip(stripBackdrops, rects) {
+                        if rect.width > 0, rect.height > 0 {
+                            strip.frame = rect
+                            if strip.superlayer !== host { host.addSublayer(strip) }
+                        } else {
+                            strip.removeFromSuperlayer()
+                        }
+                    }
+                    return
+                }
+            }
+
+            for strip in stripBackdrops { strip.removeFromSuperlayer() }
+            if let fullBackdrop {
+                fullBackdrop.frame = bounds
+                if fullBackdrop.superlayer !== host { host.addSublayer(fullBackdrop) }
+            }
+        }
+
+        func update(blurRadius: Double, cutout: GlassCutout?) {
+            let clamped = max(0, min(100, blurRadius))
+            let radiusChanged = clamped != appliedRadius
+            let cutoutChanged = cutout != appliedCutout
+            guard radiusChanged || cutoutChanged else { return }
+            appliedCutout = cutout
+            if radiusChanged {
+                appliedRadius = clamped
+                CATransaction.begin()
+                CATransaction.setDisableActions(true)
+                for backdrop in allBackdrops() {
+                    Self.applyBlur(clamped, to: backdrop)
+                }
+                CATransaction.commit()
+            }
+            if cutoutChanged { syncLayout() }
+        }
+
+        private static func applyBlur(_ clamped: Double, to backdrop: CALayer) {
             if clamped <= 0 {
                 backdrop.setValue(1.0, forKey: "scale")
                 backdrop.filters = []
