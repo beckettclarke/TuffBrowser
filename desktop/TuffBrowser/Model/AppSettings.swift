@@ -542,6 +542,7 @@ final class AppSettings {
                 || privacy.regionalFilterLists != oldValue.regionalFilterLists {
                 ContentBlocker.shared.settingsChanged()
             }
+            if privacy.passwords != oldValue.passwords { PasswordAutofill.settingChanged() }
             if privacy.globalPrivacyControl != oldValue.globalPrivacyControl { GlobalPrivacyControl.settingChanged() }
             if !privacy.shareUsageStats { Analytics.forgetID() }
         }

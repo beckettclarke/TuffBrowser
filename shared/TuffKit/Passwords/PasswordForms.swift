@@ -106,7 +106,12 @@ enum PasswordForms {
       var post = function (m) { try { bridge.postMessage(m); } catch (e) {} };
       var textTypes = ['text', 'email', 'tel', ''];
 
-      function targetOf(e) { return (e && e.composedPath && e.composedPath()[0]) || (e && e.target); }
+      function targetOf(e) {
+        if (!e) return null;
+        var t = e.target;
+        if (t && t.shadowRoot && e.composedPath) return e.composedPath()[0] || t;
+        return t;
+      }
       function activeElementDeep() {
         var el = document.activeElement;
         while (el && el.shadowRoot && el.shadowRoot.activeElement) el = el.shadowRoot.activeElement;
@@ -134,8 +139,13 @@ enum PasswordForms {
       function allPasswords(scope) { return inputs(scope).filter(isPassword); }
       function passwords(scope) { return inputs(scope).filter(function (i) { return isPassword(i) && visible(i); }); }
       function labelTextFor(el) {
-        if (!el || !el.labels || !el.labels.length) return '';
-        return Array.prototype.map.call(el.labels, function (l) { return l.textContent || ''; }).join(' ');
+        if (!el) return '';
+        if (el.id) {
+          if (!el.labels || !el.labels.length) return '';
+          return Array.prototype.map.call(el.labels, function (l) { return l.textContent || ''; }).join(' ');
+        }
+        var ancestor = el.closest && el.closest('label');
+        return ancestor ? (ancestor.textContent || '') : '';
       }
       function isUsernameLike(el) {
         if (!isInput(el) || textTypes.indexOf(el.type) < 0) return false;
@@ -212,6 +222,7 @@ enum PasswordForms {
       // document for inputs, which doubled the time of Speedometer's TodoMVC steps that click
       // or press Return 100 times.
       var armed = false;
+      var notSignIn = typeof WeakSet === 'function' ? new WeakSet() : null;
       function isSignInField(el) { return isPassword(el) || isOneTimeCode(el) || isUsernameLike(el); }
       function arm() {
         if (armed) return;
@@ -221,7 +232,14 @@ enum PasswordForms {
         document.addEventListener('mousedown', onMouseDown, true);
         document.addEventListener('click', onClick, true);
       }
-      function armOnInput(e) { if (isSignInField(targetOf(e))) arm(); }
+      function armOnInput(e) {
+        var el = targetOf(e);
+        if (!isInput(el)) return;
+        if (el.type === 'password') { arm(); return; }
+        if (notSignIn && notSignIn.has(el)) return;
+        if (isSignInField(el)) { arm(); return; }
+        if (notSignIn) notSignIn.add(el);
+      }
       document.addEventListener('input', armOnInput, true);
 
       function focusVisible(el) {

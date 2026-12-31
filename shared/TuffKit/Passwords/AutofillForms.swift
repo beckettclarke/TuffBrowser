@@ -80,7 +80,14 @@ enum AutofillForms {
       }
       function hintOf(el) {
         var label = '';
-        try { if (el.labels && el.labels.length) label = (el.labels[0].textContent || '').slice(0, 80); } catch (e) {}
+        try {
+          if (el.id) {
+            if (el.labels && el.labels.length) label = (el.labels[0].textContent || '').slice(0, 80);
+          } else {
+            var ancestor = el.closest && el.closest('label');
+            if (ancestor) label = (ancestor.textContent || '').slice(0, 80);
+          }
+        } catch (e) {}
         return ((el.name || '') + ' ' + (el.id || '') + ' ' + (el.placeholder || '') + ' ' +
           (el.getAttribute('aria-label') || '') + ' ' + label).toLowerCase();
       }

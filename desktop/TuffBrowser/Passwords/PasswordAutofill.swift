@@ -11,10 +11,23 @@ enum PasswordAutofill {
     static let handlerName = PasswordForms.handlerName
     private static let handler = MessageHandler()
     private static let installedScript = WKUserScript(source: PasswordForms.script, injectionTime: .atDocumentEnd, forMainFrameOnly: false, in: world)
+    private static let controllers = NSHashTable<WKUserContentController>.weakObjects()
+    private static let removeScriptSelector = NSSelectorFromString("_removeUserScript:")
 
     static func install(into controller: WKUserContentController) {
-        controller.addUserScript(installedScript)
+        controllers.add(controller)
         controller.add(handler, contentWorld: world, name: handlerName)
+        if enabled { controller.addUserScript(installedScript) }
+    }
+
+    static func settingChanged() {
+        let on = enabled
+        for controller in controllers.allObjects {
+            if controller.responds(to: removeScriptSelector) {
+                controller.perform(removeScriptSelector, with: installedScript)
+            }
+            if on { controller.addUserScript(installedScript) }
+        }
     }
 
     static var enabled: Bool { AppSettings.shared.privacy.passwords }
