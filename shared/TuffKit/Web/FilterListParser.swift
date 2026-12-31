@@ -11,7 +11,7 @@ import Foundation
 /// filters and scriptlets are handled separately by `AdvancedContentBlocker`.
 struct FilterListParser {
     /// Bump when the output changes, so cached compiled lists are rebuilt.
-    static let version = 12
+    static let version = 13
 
     struct Result {
         /// Content rule lists as JSON, each under WebKit's 150,000-rule limit.
@@ -66,6 +66,11 @@ struct FilterListParser {
     /// Generic hiding by class and id goes to the script (`GenericHiding`); false keeps all of
     /// it in the lists (a handful of the user's own rules, `UserFilters`).
     private var scriptedGenericHiding = true
+    /// Unanchored rules containing an inner wildcard (`a.*b`) cause exponential subset-construction
+    /// splitting in WebKit's `CombinedURLFilters` DFA compiler across large lists, slowing every
+    /// subresource load. Left out of the built-in / regional lists (a tiny fraction of rules); kept
+    /// for the user's own small rule list (`UserFilters`).
+    private var allowUnanchoredWildcards = false
     /// Why the last line left out was left out (for `problems(in:)`).
     private var skipReason: String?
 
@@ -83,10 +88,12 @@ struct FilterListParser {
     /// `validSelectors` filters the element-hiding selectors (WebKit drops a whole batch of
     /// selectors when one of them is invalid CSS); it gets them all at once.
     static func parse(
-        _ texts: [String], scriptedGenericHiding: Bool = true, validSelectors: ([String]) -> Set<String>
+        _ texts: [String], scriptedGenericHiding: Bool = true, allowUnanchoredWildcards: Bool = false,
+        validSelectors: ([String]) -> Set<String>
     ) -> Result {
         var parser = FilterListParser()
         parser.scriptedGenericHiding = scriptedGenericHiding
+        parser.allowUnanchoredWildcards = allowUnanchoredWildcards
         var lines: [Substring] = []
         for text in texts { lines += preprocess(text) }
         // $badfilter cancels another filter; collect them first.
@@ -134,6 +141,7 @@ struct FilterListParser {
         if line.contains("badfilter") { return nil }
         var parser = FilterListParser()
         parser.reportsReasons = true
+        parser.allowUnanchoredWildcards = true
         parser.badFilters = badFilters
         if let marker = cosmeticMarker(in: line) {
             let selector = String(line[marker.upperBound...])
@@ -404,10 +412,16 @@ struct FilterListParser {
         else if top { groups.append((["document"], "top-frame")) }
         else if child { groups.append((["document"], "child-frame")) }
 
+        let usableRegexes = allowUnanchoredWildcards ? regexes : regexes.filter { !Self.hasUnanchoredInnerWildcard($0) }
+        guard !usableRegexes.isEmpty else {
+            skip("An unanchored wildcard (*) slows every page in WebKit’s content blocker")
+            return
+        }
+
         let action = ["type": isException ? "ignore-previous-rules" : "block"]
         let exceptionAction = ["type": "ignore-previous-rules"]
         stats.networkFilters += 1
-        for regex in regexes {
+        for regex in usableRegexes {
             for group in groups {
                 let key = NetworkRuleKey(
                     urlFilter: regex,
@@ -459,7 +473,7 @@ struct FilterListParser {
         if pattern.count > 1, pattern.hasPrefix("/"), pattern.hasSuffix("/") {
             let body = String(pattern.dropFirst().dropLast())
             guard isSupportedRegex(body) else { return nil }
-            return [body.replacingOccurrences(of: "\\/", with: "/")]
+            return [normalizeURLRegex(body.replacingOccurrences(of: "\\/", with: "/"))]
         }
         var body = pattern
         var start = ""
@@ -469,10 +483,27 @@ struct FilterListParser {
         var trailingSeparator = false
         if body.hasSuffix("|") { end = "$"; body = body.dropLast() }
         else if body.hasSuffix("^") { trailingSeparator = true; body = body.dropLast() }
+        // WebKit url-filter matches anywhere in the URL, so leading/trailing `*` on an unanchored
+        // edge adds nothing semantically while hurting DFA prefix-tree merging.
+        if start.isEmpty {
+            while body.hasPrefix("*") { body = body.dropFirst() }
+            // `://host…` can only match right after the URL scheme; anchoring it lets WebKit's
+            // prefix tree reject non-matching hosts in O(1).
+            if body.hasPrefix("://") { start = "^[^:]+" }
+        }
+        if end.isEmpty && !trailingSeparator {
+            while body.hasSuffix("*") { body = body.dropLast() }
+        }
         var out = ""
+        var previousWasStar = false
         for ch in body {
+            if ch == "*" {
+                if !previousWasStar { out += ".*" }
+                previousWasStar = true
+                continue
+            }
+            previousWasStar = false
             switch ch {
-            case "*": out += ".*"
             case "^": out += separator
             case ".", "+", "?", "(", ")", "{", "}", "[", "]", "\\", "$", "|": out += "\\" + String(ch)
             default: out.append(ch)
@@ -486,6 +517,46 @@ struct FilterListParser {
         }
         let full = regex + end
         return [full.isEmpty || full == "^" ? ".*" : full]
+    }
+
+    /// Strips redundant unanchored leading/trailing `.*` from a `/regex/` and anchors `://` at scheme start.
+    private static func normalizeURLRegex(_ raw: String) -> String {
+        var regex = raw
+        if !regex.hasPrefix("^") {
+            while regex.hasPrefix(".*"), regex.count > 2 { regex.removeFirst(2) }
+            if regex.hasPrefix("://") { regex = "^[^:]+" + regex }
+        }
+        if !regex.hasSuffix("$") {
+            while regex.hasSuffix(".*"), regex.count > 2 {
+                // Only strip when the `.` is unescaped (an even number of `\` before it).
+                let dotIndex = regex.index(regex.endIndex, offsetBy: -2)
+                var slashes = 0
+                var i = dotIndex
+                while i > regex.startIndex {
+                    i = regex.index(before: i)
+                    if regex[i] == "\\" { slashes += 1 } else { break }
+                }
+                guard slashes % 2 == 0 else { break }
+                regex.removeLast(2)
+            }
+        }
+        return regex.isEmpty ? ".*" : regex
+    }
+
+    /// Whether `regex` is an unanchored pattern containing an unescaped `.*` (e.g. `/a.*b`).
+    /// Hundreds of such rules in one `WKContentRuleList` trigger exponential subset-construction
+    /// splitting in WebKit's `CombinedURLFilters`, multiplying the number of DFAs executed on
+    /// every subresource URL.
+    static func hasUnanchoredInnerWildcard(_ regex: String) -> Bool {
+        guard regex != ".*", !regex.hasPrefix("^") else { return false }
+        let chars = Array(regex)
+        var i = 0
+        while i + 1 < chars.count {
+            if chars[i] == "\\" { i += 2; continue }
+            if chars[i] == ".", chars[i + 1] == "*" { return true }
+            i += 1
+        }
+        return false
     }
 
     /// WebKit content rule lists understand `.`, `*`, `+`, `?`, character classes, groups and

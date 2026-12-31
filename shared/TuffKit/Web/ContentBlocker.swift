@@ -970,7 +970,9 @@ extension ContentBlocker {
                 var lines = usableLines
                 // Selectors WebKit's CSS parser refuses would take the rest of their batch down.
                 var invalid = Set<String>()
-                var result = FilterListParser.parse([lines.joined(separator: "\n")], scriptedGenericHiding: false) { selectors in
+                var result = FilterListParser.parse(
+                    [lines.joined(separator: "\n")], scriptedGenericHiding: false, allowUnanchoredWildcards: true
+                ) { selectors in
                     let valid = SelectorValidator.shared.validSync(selectors)
                     invalid = Set(selectors).subtracting(valid)
                     return valid
@@ -992,7 +994,9 @@ extension ContentBlocker {
                     }
                     problems += rejected
                     for problem in rejected { lines[problem.line - 1] = "" }
-                    result = FilterListParser.parse([lines.joined(separator: "\n")], scriptedGenericHiding: false) { Set($0) }
+                    result = FilterListParser.parse(
+                        [lines.joined(separator: "\n")], scriptedGenericHiding: false, allowUnanchoredWildcards: true
+                    ) { Set($0) }
                     compiled = await Self.compileAll(result.lists, prefix: prefix, in: store)
                 }
                 let exceptions = UserFilters.exceptionLines(of: lines.joined(separator: "\n"))
@@ -1040,7 +1044,7 @@ extension ContentBlocker {
         for (index, line) in lines.enumerated() {
             let text = line.trimmed
             guard !text.isEmpty, !text.hasPrefix("!") else { continue }
-            let alone = FilterListParser.parse([line], scriptedGenericHiding: false) { Set($0) }
+            let alone = FilterListParser.parse([line], scriptedGenericHiding: false, allowUnanchoredWildcards: true) { Set($0) }
             guard !alone.lists.isEmpty else { continue }
             if ruleCount + alone.webkitRules > 512 {
                 await check(batch[...])

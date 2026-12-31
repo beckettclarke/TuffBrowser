@@ -1633,6 +1633,37 @@ final class ContentBlockerFilterTests: XCTestCase {
         XCTAssertTrue(lists.contains { list in list.contains { type($0) == "block" } })
     }
 
+    func testUnanchoredWildcardsAreNormalizedAndInnerWildcardsSkipped() throws {
+        // Leading/trailing wildcards on unanchored edges collapse away; `://` anchors at scheme start.
+        XCTAssertEqual(FilterListParser.urlRegexes("*_ad_"), ["_ad_"])
+        XCTAssertEqual(FilterListParser.urlRegexes("/cmail2.com/t/*"), ["/cmail2\\.com/t/"])
+        XCTAssertEqual(FilterListParser.urlRegexes("://analytics.*/collect"), ["^[^:]+://analytics\\..*/collect"])
+        // Escaped literal dot + `*` at the end of a /regex/ is not stripped as `.*`.
+        XCTAssertEqual(FilterListParser.urlRegexes("/foo\\.*/"), ["foo\\.*"])
+        XCTAssertFalse(FilterListParser.hasUnanchoredInnerWildcard("foo\\.*"))
+        XCTAssertTrue(FilterListParser.hasUnanchoredInnerWildcard("/track\\?.*&event="))
+        XCTAssertFalse(FilterListParser.hasUnanchoredInnerWildcard("^[^:]+://analytics\\..*/collect"))
+
+        let source = """
+        *_ad_$script
+        /cmail2.com/t/*$image
+        ://analytics.*/collect$script
+        ||ads.example/path*file.js$script
+        /track?*&event=$script
+        """
+        let builtIn = try rules(source)
+        let urls = builtIn.compactMap { trigger($0)?["url-filter"] as? String }
+        XCTAssertTrue(urls.contains("_ad_"))
+        XCTAssertTrue(urls.contains("/cmail2\\.com/t/"))
+        XCTAssertTrue(urls.contains("^[^:]+://analytics\\..*/collect"))
+        XCTAssertTrue(urls.contains { $0.contains("ads\\.example/path.*file\\.js") })
+        XCTAssertFalse(urls.contains { $0.contains("track") })
+
+        // User's own rules keep unanchored inner wildcards.
+        let own = FilterListParser.parse([source], scriptedGenericHiding: false, allowUnanchoredWildcards: true) { Set($0) }
+        XCTAssertTrue(own.lists.joined().contains("track"))
+    }
+
     func testGenericSelectorsReadingStyleAboveTheSubjectAreLeftOut() throws {
         for selector in [
             "html[lang] > body:not([style]) > div.captchaBody",
