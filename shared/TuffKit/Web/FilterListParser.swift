@@ -11,7 +11,7 @@ import Foundation
 /// filters and scriptlets are handled separately by `AdvancedContentBlocker`.
 struct FilterListParser {
     /// Bump when the output changes, so cached compiled lists are rebuilt.
-    static let version = 14
+    static let version = 15
 
     struct Result {
         /// Content rule lists as JSON, each under WebKit's 150,000-rule limit.
@@ -40,8 +40,14 @@ struct FilterListParser {
     private var blocks: [Rule] = []
     private var exceptions: [Rule] = []
     private var important: [Rule] = []
-    /// `@@…$document`: pages where nothing is blocked.
-    private var pageExceptions: [Rule] = []
+    /// `@@…$document`: URLs of pages where nothing is blocked (emitted as one `if-top-url` rule).
+    private var pageExceptionURLs: [String] = []
+    /// Wildcard exceptions whose prefix before `.*` is only a host (`@@||host^*/path`) with no
+    /// `if-domain` scope: narrowed to the host in `finish()` unless that host is itself blocked.
+    private var deferredHostExceptions: [(host: String, hostPrefix: String, key: NetworkRuleKey)] = []
+    /// Bare hosts blocked by a `||host^` rule (lowercased), used to avoid widening a wildcard
+    /// exception onto an ad/tracker host.
+    private var blockedHosts = Set<String>()
     private var seenBlocks = Set<NetworkRuleKey>()
     private var seenExceptions = Set<NetworkRuleKey>()
     private var seenImportant = Set<NetworkRuleKey>()
@@ -387,9 +393,7 @@ struct FilterListParser {
         // `@@…$document`: nothing is blocked on matching pages.
         if isException, types.contains("document") {
             for regex in regexes where seenPageExceptions.insert(regex).inserted {
-                pageExceptions.append(
-                    ["trigger": ["url-filter": "^https?://", "if-top-url": [regex]], "action": ["type": "ignore-previous-rules"]]
-                )
+                pageExceptionURLs.append(regex)
             }
             types.remove("document")
             if types.isEmpty { stats.networkFilters += 1; return }
@@ -412,16 +416,42 @@ struct FilterListParser {
         else if top { groups.append((["document"], "top-frame")) }
         else if child { groups.append((["document"], "child-frame")) }
 
-        let usableRegexes = allowUnanchoredWildcards ? regexes : regexes.filter { !Self.hasUnanchoredInnerWildcard($0) }
+        var usableRegexes: [(regex: String, deferredHost: (host: String, prefix: String)?)] = []
+        if allowUnanchoredWildcards {
+            usableRegexes = regexes.map { ($0, nil) }
+        } else if isException {
+            for regex in regexes {
+                if !Self.hasDFASplittingWildcard(regex) {
+                    usableRegexes.append((regex, nil))
+                } else if let narrowed = Self.narrowExceptionBeforeWildcard(regex, hasDomainCondition: !ifDomain.isEmpty) {
+                    if let deferred = narrowed.deferredHost {
+                        usableRegexes.append((regex, deferred))
+                    } else {
+                        usableRegexes.append((narrowed.prefix, nil))
+                    }
+                } else {
+                    usableRegexes.append((regex, nil))
+                }
+            }
+        } else {
+            for regex in regexes where !Self.hasDFASplittingWildcard(regex) {
+                usableRegexes.append((regex, nil))
+            }
+        }
         guard !usableRegexes.isEmpty else {
-            skip("An unanchored wildcard (*) slows every page in WebKit’s content blocker")
+            skip("A wildcard (*) inside a pattern splits WebKit’s content blocker into hundreds of DFAs")
             return
+        }
+
+        if !isException, let bareHost = Self.plainHost(pattern), !bareHost.hasSuffix(".*") {
+            blockedHosts.insert(bareHost)
         }
 
         let action = ["type": isException ? "ignore-previous-rules" : "block"]
         let exceptionAction = ["type": "ignore-previous-rules"]
         stats.networkFilters += 1
-        for regex in usableRegexes {
+        for entry in usableRegexes {
+            let regex = entry.regex
             for group in groups {
                 let key = NetworkRuleKey(
                     urlFilter: regex,
@@ -433,7 +463,9 @@ struct FilterListParser {
                     loadContext: group.loadContext
                 )
                 if isException {
-                    if seenExceptions.insert(key).inserted {
+                    if let deferred = entry.deferredHost {
+                        deferredHostExceptions.append((host: deferred.host, hostPrefix: deferred.prefix, key: key))
+                    } else if seenExceptions.insert(key).inserted {
                         exceptions.append(Self.makeNetworkRule(key, action: action))
                     }
                 } else if !included.isEmpty, !excluded.isEmpty {
@@ -465,7 +497,9 @@ struct FilterListParser {
     // MARK: Patterns
 
     private static let separator = "[^-a-zA-Z0-9_.%]"
-    private static let hostStart = "^[^:]+:(//)?([^/?#]*\\.)?"
+    /// Matches a URL's scheme + `://` + optional subdomains so domain-anchored rules (`||host^`)
+    /// only match scheme-with-authority URLs (never `blob:`, `about:srcdoc`, `about:blank`, or `data:`).
+    private static let hostStart = "^[^:]+://([^/?#]*\\.)?"
 
     /// ABP pattern → WebKit url-filter regexes (nil when WebKit's regex subset can't say it).
     static func urlRegexes(_ pattern: Substring) -> [String]? {
@@ -516,7 +550,7 @@ struct FilterListParser {
             return [regex + separator, regex + "$"]
         }
         let full = regex + end
-        return [full.isEmpty || full == "^" ? ".*" : full]
+        return [full.isEmpty || full == "^" ? "^[^:]+://" : full]
     }
 
     /// Strips redundant unanchored leading/trailing `.*` from a `/regex/` and anchors `://` at scheme start.
@@ -540,23 +574,83 @@ struct FilterListParser {
                 regex.removeLast(2)
             }
         }
-        return regex.isEmpty ? ".*" : regex
+        return regex.isEmpty ? "^[^:]+://" : regex
     }
 
-    /// Whether `regex` is an unanchored pattern containing an unescaped `.*` (e.g. `/a.*b`).
-    /// Hundreds of such rules in one `WKContentRuleList` trigger exponential subset-construction
-    /// splitting in WebKit's `CombinedURLFilters`, multiplying the number of DFAs executed on
-    /// every subresource URL.
-    static func hasUnanchoredInnerWildcard(_ regex: String) -> Bool {
-        guard regex != ".*", !regex.hasPrefix("^") else { return false }
+    /// Strips our standard scheme/host prefix before checking for DFA-splitting wildcards.
+    private static func stripKnownPrefix(_ regex: String) -> Substring {
+        for prefix in [hostStart, "^https?://", "^[^:]+://"] where regex.hasPrefix(prefix) {
+            return regex.dropFirst(prefix.count)
+        }
+        return regex[...]
+    }
+
+    /// Whether `regex` contains a wildcard quantifier (`.*`, `.+`, `[...]*`, `[...]+`, `)*`, `)+`)
+    /// after any standard scheme/host prefix. Across 260k+ rules, even ~3,000 such patterns cause
+    /// WebKit's `CombinedURLFilters` to flush ~900 separate DFAs that execute on every subresource load.
+    static func hasDFASplittingWildcard(_ regex: String) -> Bool {
+        if regex == ".*" || regex == "^[^:]+://" || regex == "^https?://" { return false }
+        let chars = Array(stripKnownPrefix(regex))
+        var i = 0
+        while i < chars.count {
+            if chars[i] == "\\" { i += 2; continue }
+            if chars[i] == "[" {
+                i += 1
+                while i < chars.count {
+                    if chars[i] == "\\" { i += 2; continue }
+                    if chars[i] == "]" {
+                        if i + 1 < chars.count, chars[i + 1] == "*" || chars[i + 1] == "+" { return true }
+                        i += 1
+                        break
+                    }
+                    i += 1
+                }
+                continue
+            }
+            if (chars[i] == "." || chars[i] == ")"), i + 1 < chars.count, chars[i + 1] == "*" || chars[i + 1] == "+" {
+                return true
+            }
+            i += 1
+        }
+        return false
+    }
+
+    /// For an `@@` exception containing `.*`, tries to narrow it to the non-wildcard prefix before
+    /// the first `.*` so site breakage never occurs while avoiding WebKit DFA splitting:
+    /// - If the prefix includes a path after the host, or the rule is scoped via `if-domain`,
+    ///   truncates straight to `prefix`.
+    /// - If the prefix is only a bare host (`^[^:]+://([^/?#]*\.)?host<sep>`), defers the decision
+    ///   to `finish()` so we only truncate when that host isn't itself a blocked ad/tracker domain.
+    private static func narrowExceptionBeforeWildcard(
+        _ regex: String, hasDomainCondition: Bool
+    ) -> (prefix: String, deferredHost: (host: String, prefix: String)?)? {
         let chars = Array(regex)
         var i = 0
         while i + 1 < chars.count {
             if chars[i] == "\\" { i += 2; continue }
-            if chars[i] == ".", chars[i + 1] == "*" { return true }
+            if chars[i] == ".", chars[i + 1] == "*" {
+                let prefix = String(chars[..<i])
+                guard !hasDFASplittingWildcard(prefix) else { return nil }
+                let after = stripKnownPrefix(prefix)
+                guard !after.isEmpty else { return nil }
+                // A path segment after the host (not a leading `/`) or an `if-domain` scope keeps
+                // the prefix narrow enough to use immediately.
+                if (after.contains("/") && !after.hasPrefix("/")) || hasDomainCondition {
+                    return (prefix, nil)
+                }
+                // Bare host ending in our separator (`@@||example.com^*/path`).
+                if regex.hasPrefix(hostStart), after.hasSuffix(separator) {
+                    let escapedHost = after.dropLast(separator.count)
+                    let host = escapedHost.replacingOccurrences(of: "\\.", with: ".").lowercased()
+                    if !host.isEmpty, host.allSatisfy({ $0.isLetter || $0.isNumber || $0 == "." || $0 == "-" }) {
+                        return (prefix, (host: host, prefix: prefix))
+                    }
+                }
+                return nil
+            }
             i += 1
         }
-        return false
+        return nil
     }
 
     /// WebKit content rule lists understand `.`, `*`, `+`, `?`, character classes, groups and
@@ -602,6 +696,17 @@ struct FilterListParser {
         if entity { host = host.dropLast(2) }
         guard !host.isEmpty, host.allSatisfy({ $0.isLetter || $0.isNumber || $0 == "." || $0 == "-" }), isASCII(host) else { return nil }
         return host.lowercased() + (entity ? ".*" : "")
+    }
+
+    /// Whether `host` or any of its parent domains is in `hosts` (for `||host^` matching).
+    private static func hostOrParent(_ host: String, in hosts: Set<String>) -> Bool {
+        var current: Substring = host[...]
+        while !current.isEmpty {
+            if hosts.contains(String(current)) { return true }
+            guard let dot = current.firstIndex(of: ".") else { break }
+            current = current[current.index(after: dot)...]
+        }
+        return false
     }
 
     /// A regex for the address of a top document on an entity (`name.*`): `name.` and any ending.
@@ -827,9 +932,24 @@ struct FilterListParser {
         stats.generic.keyed.merge(keyedGeneric) { $0 + $1 }
         stats.generic.hideOffHosts = genericHideOff.sorted()
         stats.generic.hideOffURLs = genericHideOffURLs
-        stats.generic.pageExceptions = pageExceptions.compactMap { rule in
-            ((rule["trigger"] as? [String: Any])?["if-top-url"] as? [String])?.first
+        stats.generic.pageExceptions = pageExceptionURLs
+        // Resolve deferred bare-host wildcard exceptions: narrow to the host prefix when that host
+        // is not itself a blocked ad/tracker host (so benign first-party hosts don't split DFAs),
+        // and keep the exact wildcard exception otherwise so blocked ad hosts aren't widened.
+        let exceptionAction = ["type": "ignore-previous-rules"]
+        for item in deferredHostExceptions {
+            var key = item.key
+            if !Self.hostOrParent(item.host, in: blockedHosts) {
+                key.urlFilter = item.hostPrefix
+            }
+            if seenExceptions.insert(key).inserted {
+                exceptions.append(Self.makeNetworkRule(key, action: exceptionAction))
+            }
         }
+        let pageExceptions: [Rule] = pageExceptionURLs.isEmpty ? [] : [[
+            "trigger": ["url-filter": "^https?://", "if-top-url": pageExceptionURLs],
+            "action": ["type": "ignore-previous-rules"],
+        ]]
         plainGeneric = partition.other
         // What is left gets a list of its own, with no conditions at all. WebKit then builds it
         // into a single style sheet once per web content process and hands every document that

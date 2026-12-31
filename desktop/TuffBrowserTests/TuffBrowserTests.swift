@@ -1655,30 +1655,45 @@ final class ContentBlockerFilterTests: XCTestCase {
         XCTAssertEqual(FilterListParser.urlRegexes("*_ad_"), ["_ad_"])
         XCTAssertEqual(FilterListParser.urlRegexes("/cmail2.com/t/*"), ["/cmail2\\.com/t/"])
         XCTAssertEqual(FilterListParser.urlRegexes("://analytics.*/collect"), ["^[^:]+://analytics\\..*/collect"])
+        // Domain anchors require `://` so `blob:`, `about:srcdoc`, and `data:` never match.
+        XCTAssertEqual(FilterListParser.urlRegexes("||ads.example^"), ["^[^:]+://([^/?#]*\\.)?ads\\.example[^-a-zA-Z0-9_.%]"])
+        XCTAssertEqual(FilterListParser.urlRegexes("*"), ["^[^:]+://"])
         // Escaped literal dot + `*` at the end of a /regex/ is not stripped as `.*`.
         XCTAssertEqual(FilterListParser.urlRegexes("/foo\\.*/"), ["foo\\.*"])
-        XCTAssertFalse(FilterListParser.hasUnanchoredInnerWildcard("foo\\.*"))
-        XCTAssertTrue(FilterListParser.hasUnanchoredInnerWildcard("/track\\?.*&event="))
-        XCTAssertFalse(FilterListParser.hasUnanchoredInnerWildcard("^[^:]+://analytics\\..*/collect"))
+        XCTAssertFalse(FilterListParser.hasDFASplittingWildcard("foo\\.*"))
+        XCTAssertTrue(FilterListParser.hasDFASplittingWildcard("/track\\?.*&event="))
+        XCTAssertTrue(FilterListParser.hasDFASplittingWildcard("^[^:]+://analytics\\..*/collect"))
+        XCTAssertTrue(FilterListParser.hasDFASplittingWildcard("^[^:]+://([^/?#]*\\.)?ads\\.example/path.*file\\.js"))
+        XCTAssertFalse(FilterListParser.hasDFASplittingWildcard("^[^:]+://([^/?#]*\\.)?ads\\.example/path/file\\.js"))
 
         let source = """
         *_ad_$script
         /cmail2.com/t/*$image
         ://analytics.*/collect$script
+        ||ads.example^
         ||ads.example/path*file.js$script
         /track?*&event=$script
+        @@||shop.example/assets/player-*/player.js$script
+        @@||site.example^*/adverts.js$script
+        @@||ads.example^*/keep.js$script
         """
         let builtIn = try rules(source)
-        let urls = builtIn.compactMap { trigger($0)?["url-filter"] as? String }
-        XCTAssertTrue(urls.contains("_ad_"))
-        XCTAssertTrue(urls.contains("/cmail2\\.com/t/"))
-        XCTAssertTrue(urls.contains("^[^:]+://analytics\\..*/collect"))
-        XCTAssertTrue(urls.contains { $0.contains("ads\\.example/path.*file\\.js") })
-        XCTAssertFalse(urls.contains { $0.contains("track") })
+        let blockURLs = builtIn.filter { type($0) == "block" }.compactMap { trigger($0)?["url-filter"] as? String }
+        let excURLs = builtIn.filter { type($0) == "ignore-previous-rules" }.compactMap { trigger($0)?["url-filter"] as? String }
+        XCTAssertTrue(blockURLs.contains("_ad_"))
+        XCTAssertTrue(blockURLs.contains("/cmail2\\.com/t/"))
+        XCTAssertFalse(blockURLs.contains { $0.contains("analytics") })
+        XCTAssertFalse(blockURLs.contains { $0.contains("path.*file") })
+        XCTAssertFalse(blockURLs.contains { $0.contains("track") })
+        // Path-prefixed and unblocked-host exceptions narrow to their prefix; blocked ad-host exceptions stay exact.
+        XCTAssertTrue(excURLs.contains("^[^:]+://([^/?#]*\\.)?shop\\.example/assets/player-"))
+        XCTAssertTrue(excURLs.contains("^[^:]+://([^/?#]*\\.)?site\\.example[^-a-zA-Z0-9_.%]"))
+        XCTAssertTrue(excURLs.contains("^[^:]+://([^/?#]*\\.)?ads\\.example[^-a-zA-Z0-9_.%].*/keep\\.js"))
 
-        // User's own rules keep unanchored inner wildcards.
+        // User's own rules keep inner wildcards untouched.
         let own = FilterListParser.parse([source], scriptedGenericHiding: false, allowUnanchoredWildcards: true) { Set($0) }
         XCTAssertTrue(own.lists.joined().contains("track"))
+        XCTAssertTrue(own.lists.joined().contains("path.*file"))
     }
 
     func testGenericSelectorsReadingStyleAttributeAreLeftOut() throws {

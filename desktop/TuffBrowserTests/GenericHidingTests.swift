@@ -71,7 +71,7 @@ final class GenericHidingTests: XCTestCase {
         @@*$ghide,xhr,domain=e.example
         """], validSelectors: { Set($0) })
         XCTAssertEqual(result.generic.hideOffHosts, ["a.example", "b.example", "c.example", "e.example", "gmx.*", "pahe.*"])
-        XCTAssertEqual(result.generic.hideOffURLs, ["^[^:]+:(//)?([^/?#]*\\.)?search\\.example/results\\?"])
+        XCTAssertEqual(result.generic.hideOffURLs, ["^[^:]+://([^/?#]*\\.)?search\\.example/results\\?"])
         // The site left out can't be said: skipped rather than widened.
         XCTAssertEqual(result.skipped, 1)
         // The `xhr` part is still a network exception.

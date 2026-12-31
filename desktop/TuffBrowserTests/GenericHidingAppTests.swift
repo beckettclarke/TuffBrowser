@@ -42,8 +42,8 @@ final class GenericHidingAppTests: XCTestCase {
             GenericHiding.Variant(included: "allowed.a.example", excluded: []),
         ]))
         rules.hideOffHosts = ["quiet.example", "pahe.*"]
-        rules.hideOffURLs = ["^[^:]+:(//)?([^/?#]*\\.)?search\\.example/results\\?"]
-        rules.pageExceptions = ["^[^:]+:(//)?([^/?#]*\\.)?pass\\.example[^-a-zA-Z0-9_.%]"]
+        rules.hideOffURLs = ["^[^:]+://([^/?#]*\\.)?search\\.example/results\\?"]
+        rules.pageExceptions = ["^[^:]+://([^/?#]*\\.)?pass\\.example[^-a-zA-Z0-9_.%]"]
         return rules
     }()
 
