@@ -325,6 +325,38 @@ final class ScriptletGatingTests: XCTestCase {
         XCTAssertTrue(ruleset.everywhere.isEmpty)
     }
 
+    func testSlimEverywhereDropsUnreachableScriptlets() throws {
+        let source = """
+        (function uBOL_scriptletFrameworkBegin($SECRET_ID$) {
+        const scriptletGlobals = self[$SECRET_ID$] = {};
+        class UnusedClass { foo() { return /a\\/b/.test('x'); } }
+        function unusedWithDefault(opts = {}) { return opts; }
+        function unusedHelper() { return 1; }
+        function usedHelper(v) { return 'ok:' + v; }
+        function usedScriptlet(x) { self.hit = usedHelper(x); }
+        function unusedScriptlet() { return unusedHelper() + new UnusedClass().foo(); }
+        scriptletGlobals.origins = [{ hns: ['a.example', '*'], ens: [], path: '/', i: 0 }];
+        scriptletGlobals.functionRefs = /* 2 */ [unusedScriptlet, usedScriptlet];
+        })("\(Self.secret)");
+        (function (id) {
+        const globals = self[id];
+        const f = globals.functionRefs;
+        try { f[1]("go"); } catch (e) {}
+        })("\(Self.secret)");
+        \(Self.end)
+        """
+        let slim = AdvancedContentBlocker.slimEverywhere(source)
+        XCTAssertTrue(slim.contains("function usedScriptlet"))
+        XCTAssertTrue(slim.contains("function usedHelper"))
+        XCTAssertFalse(slim.contains("UnusedClass"))
+        XCTAssertFalse(slim.contains("unusedScriptlet"))
+        XCTAssertFalse(slim.contains("unusedHelper"))
+        let context = try XCTUnwrap(JSContext())
+        context.evaluateScript("var self = this; var hit = null;\n" + slim)
+        XCTAssertNil(context.exception)
+        XCTAssertEqual(context.objectForKeyedSubscript("hit").toString(), "ok:go")
+    }
+
     func testHostNamesAreTheOnesTheScriptsLookUp() {
         let names = AdvancedContentBlocker.HostIndex.names(of: "www.shop.co.uk")
         XCTAssertEqual(names.hosts, ["www.shop.co.uk", "shop.co.uk", "co.uk", "uk"])

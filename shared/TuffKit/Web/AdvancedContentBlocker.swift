@@ -453,7 +453,13 @@ final class AdvancedContentBlocker {
         if let data = try? Data(contentsOf: folder.appendingPathComponent("needs.json")),
            let needs = try? JSONDecoder().decode(Needs.self, from: data) {
             sources.needs = needs
-            sources.everywhere = read("everywhere") ?? ""
+            if let everywhere = read("everywhere") {
+                let slim = slimEverywhere(everywhere)
+                sources.everywhere = slim
+                if slim.count < everywhere.count {
+                    try? slim.write(to: folder.appendingPathComponent("everywhere.js"), atomically: true, encoding: .utf8)
+                }
+            }
         }
         return sources
     }
@@ -728,8 +734,321 @@ final class AdvancedContentBlocker {
         }
         let full = compactingDataLiterals(([begin, scriptletHostGuard] + rulesets.map(\.guarded) + [end]).joined(separator: "\n"))
         let calls = rulesets.map(\.everywhere).filter { !$0.isEmpty }
-        let everywhere = calls.isEmpty ? "" : ([begin] + calls + [end]).joined(separator: "\n")
+        let everywhere = calls.isEmpty ? "" : slimEverywhere(([begin] + calls + [end]).joined(separator: "\n"))
         return (full, everywhere, index)
+    }
+
+    /// Drops top-level `function` and `class` declarations inside `uBOL_scriptletFrameworkBegin`
+    /// that are unreachable from the `f[N](...)` calls in `everywhere.js`. uBO Lite's shared
+    /// `scriptlet-begin.js` defines ~100 scriptlet helpers (~195 KB), while `everywhere.js`
+    /// typically invokes only one or two of them (e.g. `preventClipboardWrite`). Returns `source`
+    /// unchanged if the structure does not match expectations.
+    static func slimEverywhere(_ source: String) -> String {
+        guard let refsDeclRange = source.range(of: "scriptletGlobals.functionRefs = "),
+              let refsOpen = source[refsDeclRange.upperBound...].firstIndex(of: "["),
+              let refsClose = source[refsOpen...].firstIndex(of: "]"),
+              let refsSemi = source[refsClose...].firstIndex(of: ";") else { return source }
+        let refsRaw = source[source.index(after: refsOpen)..<refsClose]
+        let refs = refsRaw.split(separator: ",").map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+        guard !refs.isEmpty, refs.allSatisfy(isJSIdentifier) else { return source }
+
+        // Collect all `f[N](` indices called after `functionRefs`.
+        let tail = source[refsSemi...]
+        var usedIndices = Set<Int>()
+        var searchStart = tail.startIndex
+        while let hit = tail.range(of: "f[", range: searchStart..<tail.endIndex) {
+            let numStart = hit.upperBound
+            var numEnd = numStart
+            while numEnd < tail.endIndex, tail[numEnd].isASCII, tail[numEnd].isNumber {
+                numEnd = tail.index(after: numEnd)
+            }
+            if numEnd > numStart, numEnd < tail.endIndex, tail[numEnd] == "]",
+               let idx = Int(tail[numStart..<numEnd]), refs.indices.contains(idx) {
+                usedIndices.insert(idx)
+            }
+            searchStart = numEnd
+        }
+        guard !usedIndices.isEmpty else { return source }
+
+        guard let beginHeader = source.range(of: "function uBOL_scriptletFrameworkBegin("),
+              let bodyOpen = source[beginHeader.upperBound...].firstIndex(of: "{") else { return source }
+        let bytes = Array(source.utf8)
+        let bodyStart = source.utf8.distance(from: source.startIndex, to: source.utf8.index(after: bodyOpen))
+        let refsStart = source.utf8.distance(from: source.startIndex, to: refsDeclRange.lowerBound)
+        guard bodyStart < refsStart else { return source }
+
+        // Parse top-level `function <name>` and `class <name>` spans inside `uBOL_scriptletFrameworkBegin`.
+        struct Decl {
+            let name: String
+            let start: Int
+            let end: Int
+        }
+        var decls: [Decl] = []
+        guard scanTopLevelDeclarations(in: bytes, from: bodyStart, to: refsStart, make: Decl.init, out: &decls), !decls.isEmpty else {
+            return source
+        }
+
+        let declByName = Dictionary(decls.map { ($0.name, $0) }, uniquingKeysWith: { first, _ in first })
+        let allNames = Set(declByName.keys)
+
+        // Seed reachability with directly called scriptlets + any declaration referenced by
+        // non-declaration top-level code inside `begin` (excluding `functionRefs`).
+        var keep = Set(usedIndices.map { refs[$0] })
+        var cursor = bodyStart
+        for d in decls {
+            if cursor < d.start {
+                keep.formUnion(referencedIdentifiers(in: bytes[cursor..<d.start], among: allNames))
+            }
+            cursor = d.end
+        }
+        if cursor < refsStart {
+            keep.formUnion(referencedIdentifiers(in: bytes[cursor..<refsStart], among: allNames))
+        }
+
+        var queue = Array(keep)
+        while let name = queue.popLast() {
+            guard let decl = declByName[name] else { continue }
+            for hit in referencedIdentifiers(in: bytes[decl.start..<decl.end], among: allNames) where keep.insert(hit).inserted {
+                queue.append(hit)
+            }
+        }
+
+        let dropped = decls.filter { !keep.contains($0.name) }
+        guard !dropped.isEmpty else { return source }
+
+        var out: [UInt8] = []
+        out.reserveCapacity(bytes.count / 4)
+        var pos = 0
+        for decl in dropped {
+            if pos < decl.start { out.append(contentsOf: bytes[pos..<decl.start]) }
+            pos = decl.end
+            while pos < refsStart, bytes[pos] == UInt8(ascii: "\n") || bytes[pos] == UInt8(ascii: "\r") { pos += 1 }
+        }
+        if pos < refsStart { out.append(contentsOf: bytes[pos..<refsStart]) }
+
+        let slimRefs = refs.indices.map { usedIndices.contains($0) ? refs[$0] : "0" }.joined(separator: ",")
+        let refsReplacement = "scriptletGlobals.functionRefs = [\(slimRefs)];"
+        out.append(contentsOf: refsReplacement.utf8)
+        let afterSemi = source.utf8.distance(from: source.startIndex, to: source.utf8.index(after: refsSemi))
+        out.append(contentsOf: bytes[afterSemi...])
+        return String(decoding: out, as: UTF8.self)
+    }
+
+    private static func isJSIdentifier(_ s: String) -> Bool {
+        guard let first = s.utf8.first, isJSIdentStart(first) else { return false }
+        return s.utf8.allSatisfy(isJSIdentContinue)
+    }
+
+    private static func isJSIdentStart(_ b: UInt8) -> Bool {
+        (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 95 || b == 36
+    }
+
+    private static func isJSIdentContinue(_ b: UInt8) -> Bool {
+        isJSIdentStart(b) || (b >= 48 && b <= 57)
+    }
+
+    private static func referencedIdentifiers(in slice: ArraySlice<UInt8>, among targets: Set<String>) -> Set<String> {
+        var found = Set<String>()
+        var i = slice.startIndex
+        let end = slice.endIndex
+        while i < end {
+            if isJSIdentStart(slice[i]) {
+                let start = i
+                i += 1
+                while i < end, isJSIdentContinue(slice[i]) { i += 1 }
+                let word = String(decoding: slice[start..<i], as: UTF8.self)
+                if targets.contains(word) { found.insert(word) }
+            } else {
+                i += 1
+            }
+        }
+        return found
+    }
+
+    /// Walks JS bytes from `start` (at brace depth 1 inside `uBOL_scriptletFrameworkBegin`) to
+    /// `limit`, recording top-level `function <name>` and `class <name>` declarations. Returns
+    /// false if brace depth ever falls below 1 or does not end at 1 (aborting safely).
+    private static func scanTopLevelDeclarations<T>(
+        in bytes: [UInt8], from start: Int, to limit: Int,
+        make: (String, Int, Int) -> T, out: inout [T]
+    ) -> Bool {
+        // Track whether the previous non-trivia token allows a regex literal `/` (vs division).
+        let regexKeywords: Set<String> = [
+            "return", "case", "throw", "in", "of", "typeof", "void", "delete", "new", "yield", "await", "else", "do"
+        ]
+        var i = start
+        var depth = 1
+        var templateBraceDepths: [Int] = []
+        var regexAllowed = true
+        var pendingDecl: (name: String, start: Int, isFunction: Bool, parenDepth: Int, sawParams: Bool, sawBody: Bool)?
+
+        func skipWS(_ idx: inout Int) {
+            while idx < limit {
+                let c = bytes[idx]
+                if c == 32 || c == 9 || c == 10 || c == 13 { idx += 1 } else { break }
+            }
+        }
+
+        while i < limit {
+            let b = bytes[i]
+            // Line comment
+            if b == 47, i + 1 < limit, bytes[i + 1] == 47 {
+                i += 2
+                while i < limit, bytes[i] != 10 { i += 1 }
+                continue
+            }
+            // Block comment
+            if b == 47, i + 1 < limit, bytes[i + 1] == 42 {
+                i += 2
+                while i + 1 < limit, !(bytes[i] == 42 && bytes[i + 1] == 47) { i += 1 }
+                i = min(limit, i + 2)
+                continue
+            }
+            // Single or double quoted string
+            if b == 39 || b == 34 {
+                let q = b
+                i += 1
+                while i < limit {
+                    if bytes[i] == 92 { i += 2; continue }
+                    if bytes[i] == q { i += 1; break }
+                    i += 1
+                }
+                regexAllowed = false
+                continue
+            }
+            // Template literal
+            if b == 96 {
+                i += 1
+                while i < limit {
+                    if bytes[i] == 92 { i += 2; continue }
+                    if bytes[i] == 96 { i += 1; regexAllowed = false; break }
+                    if bytes[i] == 36, i + 1 < limit, bytes[i + 1] == 123 {
+                        templateBraceDepths.append(depth)
+                        depth += 1
+                        i += 2
+                        regexAllowed = true
+                        break
+                    }
+                    i += 1
+                }
+                continue
+            }
+            // Regex literal
+            if b == 47, regexAllowed {
+                i += 1
+                var inClass = false
+                while i < limit {
+                    let c = bytes[i]
+                    if c == 92 { i += 2; continue }
+                    if c == 91 { inClass = true }
+                    else if c == 93 { inClass = false }
+                    else if c == 47, !inClass { i += 1; break }
+                    else if c == 10 { break }
+                    i += 1
+                }
+                while i < limit, isJSIdentStart(bytes[i]) { i += 1 }
+                regexAllowed = false
+                continue
+            }
+            // Track parentheses inside a pending `function name(...)` header so default-object
+            // parameters like `extraArgs = {}` are not mistaken for the function body `{`.
+            if var decl = pendingDecl, decl.isFunction, !decl.sawBody {
+                if b == 40 { // '('
+                    decl.parenDepth += 1
+                    decl.sawParams = true
+                    pendingDecl = decl
+                    i += 1
+                    regexAllowed = true
+                    continue
+                }
+                if b == 41 { // ')'
+                    decl.parenDepth -= 1
+                    if decl.parenDepth < 0 { return false }
+                    pendingDecl = decl
+                    i += 1
+                    regexAllowed = false
+                    continue
+                }
+            }
+            // Closing brace: either resumes a template literal or pops a block.
+            if b == 125 {
+                depth -= 1
+                if depth < 1 { return false }
+                i += 1
+                if let resumeDepth = templateBraceDepths.last, depth == resumeDepth {
+                    templateBraceDepths.removeLast()
+                    while i < limit {
+                        if bytes[i] == 92 { i += 2; continue }
+                        if bytes[i] == 96 { i += 1; regexAllowed = false; break }
+                        if bytes[i] == 36, i + 1 < limit, bytes[i + 1] == 123 {
+                            templateBraceDepths.append(depth)
+                            depth += 1
+                            i += 2
+                            regexAllowed = true
+                            break
+                        }
+                        i += 1
+                    }
+                    continue
+                }
+                if depth == 1, let decl = pendingDecl, decl.sawBody {
+                    out.append(make(decl.name, decl.start, i))
+                    pendingDecl = nil
+                }
+                regexAllowed = true
+                continue
+            }
+            if b == 123 {
+                if depth == 1, var decl = pendingDecl, !decl.sawBody,
+                   (!decl.isFunction || (decl.sawParams && decl.parenDepth == 0)) {
+                    decl.sawBody = true
+                    pendingDecl = decl
+                }
+                depth += 1
+                i += 1
+                regexAllowed = true
+                continue
+            }
+            if isJSIdentStart(b) {
+                let wordStart = i
+                i += 1
+                while i < limit, isJSIdentContinue(bytes[i]) { i += 1 }
+                let word = String(decoding: bytes[wordStart..<i], as: UTF8.self)
+                if depth == 1, pendingDecl == nil, (word == "function" || word == "class") {
+                    var peek = i
+                    skipWS(&peek)
+                    if peek < limit, bytes[peek] == 42 { // generator function*
+                        peek += 1
+                        skipWS(&peek)
+                    }
+                    if peek < limit, isJSIdentStart(bytes[peek]) {
+                        let nameStart = peek
+                        peek += 1
+                        while peek < limit, isJSIdentContinue(bytes[peek]) { peek += 1 }
+                        let name = String(decoding: bytes[nameStart..<peek], as: UTF8.self)
+                        pendingDecl = (name, wordStart, word == "function", 0, false, false)
+                        i = peek
+                    }
+                }
+                regexAllowed = regexKeywords.contains(word)
+                continue
+            }
+            if b >= 48 && b <= 57 {
+                i += 1
+                while i < limit, isJSIdentContinue(bytes[i]) || bytes[i] == 46 { i += 1 }
+                regexAllowed = false
+                continue
+            }
+            if b == 32 || b == 9 || b == 10 || b == 13 {
+                i += 1
+                continue
+            }
+            // Punctuation: `)` and `]` usually end an expression (division follows), except `if (...) /re/`
+            // — in uBO scriptlets `)` is followed by `{`, `;`, `,`, `.`, `&&`, etc., never a regex without operator.
+            regexAllowed = (b != 41 && b != 93)
+            i += 1
+        }
+        return depth == 1 && templateBraceDepths.isEmpty && pendingDecl == nil
     }
 
     /// These scripts run in every frame of every page, and most of their bulk is data: arrays of
