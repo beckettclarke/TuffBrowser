@@ -618,6 +618,12 @@ final class ExtensionAPITests: XCTestCase {
         XCTAssertEqual(ExtensionAPIPermissions.required(namespace: "__events", method: "subscribe", args: ["event": "history.onVisited"]), "history")
         XCTAssertNil(ExtensionAPIPermissions.required(namespace: "__events", method: "subscribe", args: ["event": "tabs.onZoomChange"]))
         XCTAssertNil(ExtensionAPIPermissions.required(namespace: "tabs", method: "extras"))
+        for method in ["getSelf", "uninstallSelf", "getPermissionWarningsByManifest"] {
+            XCTAssertNil(ExtensionAPIPermissions.required(namespace: "management", method: method), method)
+        }
+        for method in ["getAll", "get", "getPermissionWarningsById", "setEnabled", "uninstall", "install"] {
+            XCTAssertEqual(ExtensionAPIPermissions.required(namespace: "management", method: method), "management", method)
+        }
     }
 
     func testExtensionDownloadRequestOptions() throws {

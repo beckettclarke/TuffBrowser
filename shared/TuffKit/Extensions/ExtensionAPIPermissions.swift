@@ -55,6 +55,8 @@ enum ExtensionAPIPermissions {
             return nil
         }
         if namespace == "cookies" { return "cookies" }
+        // Chrome lets every extension ask about and remove itself; the rest is about other extensions.
+        if namespace == "management", ["getSelf", "uninstallSelf", "getPermissionWarningsByManifest"].contains(method) { return nil }
         if namespace == "userScripts", ["replyMessage", "portMessage", "portDisconnect"].contains(method) { return nil }
         if namespace == "tabCapture", ["startStream", "frame", "stop"].contains(method) { return nil }
         return namespaces[namespace]
